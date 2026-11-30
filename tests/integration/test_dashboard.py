@@ -579,14 +579,14 @@ def test_messaging_approve_forbidden_for_non_staff(viewer_client, csp_with_summa
 @pytest.mark.django_db
 def test_nav_hides_staff_only_links_for_viewer(viewer_client, csp_with_summary):
     home = viewer_client.get("/dashboard/").content.decode()
-    for item in ("Overview", "Data readiness", "CSP balances", "Money movement", "Review"):
+    for item in ("Home", "CSPs", "Money movement", "To do", "Data health"):
         assert item in home
     assert "SBI comparison" not in home
     body = viewer_client.get("/dashboard/more/").content.decode()
-    assert "Incentive slabs" in body and "Data readiness" in body
+    assert "Incentive slabs" in body and "Data health" in body
     assert "<b>API documentation</b>" not in body
     assert "<b>Administration</b>" not in body
-    assert "<b>Draft messages</b>" not in body
+    assert "<b>Message drafts</b>" not in body
 
 
 @pytest.mark.django_db
@@ -594,8 +594,8 @@ def test_nav_shows_staff_only_links_for_staff(logged_in_client, csp_with_summary
     body = logged_in_client.get("/dashboard/more/").content.decode()
     assert "<b>API documentation</b>" in body
     assert "<b>Administration</b>" in body
-    assert "<b>Draft messages</b>" in body
-    assert "SBI comparison" in logged_in_client.get("/dashboard/").content.decode()
+    assert "<b>Message drafts</b>" in body
+    assert "Data health" in logged_in_client.get("/dashboard/").content.decode()
 
 
 @pytest.mark.django_db

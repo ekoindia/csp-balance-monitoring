@@ -288,7 +288,7 @@ def test_the_page_never_offers_a_way_to_promote_or_edit_history(staff_client, pr
 
 
 def test_the_page_is_reachable_from_the_navigation(staff_client):
-    assert b"Agent learning centre" in staff_client.get("/dashboard/more/").content
+    assert b"Estimate learning" in staff_client.get("/dashboard/more/").content
 
 
 def test_the_page_uses_everyday_words_not_the_internal_codes(staff_client, pred):

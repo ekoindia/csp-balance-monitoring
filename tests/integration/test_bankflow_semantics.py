@@ -2,6 +2,7 @@
 withdrawal and a pool DEBIT a customer deposit; initial deposit counts as a deposit; transfers,
 off-us, loan/SSA and unknown channels (outimps, ppf, yono fi wdl) are not counted."""
 
+import datetime as dt
 import decimal
 import os
 import time
@@ -24,6 +25,7 @@ from tests.bankflow_fixtures import (
 D = decimal.Decimal
 pytestmark = pytest.mark.django_db
 KO = "1A852455"
+TEST_RANGE = (dt.date(2026, 10, 1), dt.date(2026, 10, 31))
 
 
 def initial_deposit(ref: str, ko: str) -> str:
@@ -73,7 +75,7 @@ def test_money_in_the_dashboard_is_withdrawals_and_deposits_only(tmp_path, csp):
         (desc_offus("62850709168200095260", KO), "", "777.00"),             # not counted
     ])
     flows.rebuild_aggregates()
-    fl = intelligence.dashboard_summary(*intelligence.resolve_range(30))["flows"]
+    fl = intelligence.dashboard_summary(*TEST_RANGE)["flows"]
     assert fl["withdrawals"] == D(4000)
     assert fl["deposits"] == D(1600)                 # deposit 1500 + initial deposit 100
     assert fl["net_customer_flow"] == D(-2400)       # deposits minus withdrawals
@@ -85,14 +87,14 @@ def test_rows_stored_with_the_old_map_are_brought_in_line_and_aggregates_follow(
     _import(tmp_path, [(initial_deposit("62850709168200095258", KO), "100.00", "")])
     StatementTransaction.objects.update(category="other_product")  # as stored before 2026-10-14
     flows.rebuild_aggregates()
-    before = intelligence.dashboard_summary(*intelligence.resolve_range(30))["flows"]
+    before = intelligence.dashboard_summary(*TEST_RANGE)["flows"]
     assert before["deposits"] == 0 and before["other_types"]["debit"] == D(100)
 
     assert reclassify_stored() == 1
     assert reclassify_stored() == 0                   # idempotent
     assert StatementTransaction.objects.get().category == "deposit"
     reresolve_all()                                   # what build_bank_flows runs
-    after = intelligence.dashboard_summary(*intelligence.resolve_range(30))["flows"]
+    after = intelligence.dashboard_summary(*TEST_RANGE)["flows"]
     assert after["deposits"] == D(100) and after["other_types"]["txn_count"] == 0
     agg = FlowAggregate.objects.get(csp_id=KO, resolution_mode="exact_only")
     assert agg.by_category["deposit"]["debit"] == "100.00"
@@ -104,7 +106,7 @@ def test_a_withdrawal_reversal_is_netted_into_withdrawals(tmp_path, csp):
         (desc_withdrawal("62850709168200095257", KO), "300.00", ""),   # a reversal
     ])
     flows.rebuild_aggregates()
-    fl = intelligence.dashboard_summary(*intelligence.resolve_range(30))["flows"]
+    fl = intelligence.dashboard_summary(*TEST_RANGE)["flows"]
     assert fl["withdrawals"] == D(3700) and fl["deposits"] == 0
     assert fl["net_customer_flow"] == D(-3700)
 
@@ -122,7 +124,8 @@ def test_yono_withdrawal_is_held_out_until_approved_and_stored_rows_are_reclassi
     sf = StatementFile.objects.create(file_hash="h" * 64, filename="x.xls", status="imported")
     StatementTransaction.objects.create(
         row_key="k" * 64, first_statement=sf, row_index=1, txn_date="2026-10-01",
-        credit=D(50), balance=D(50), description_hash="d" * 64, channel_normalized="yono_withdrawal",
+        credit=D(50), balance=D(50), description_hash="d" * 64,
+        channel_normalized="yono_withdrawal",
         category="withdrawal", side="credit", is_reversal_candidate=False,
     )
     assert reclassify_stored() >= 1

@@ -196,6 +196,11 @@ def agent_quality(days: int = 30, *, now: dt.datetime | None = None) -> dict:
         },
         "not_measured": [
             {
+                "name": "Retrieval precision and recall",
+                "why": "A labeled set of questions and expected source documents is needed before "
+                "retrieval quality can be measured.",
+            },
+            {
                 "name": "Confidence highlighting",
                 "why": "The model is not asked for token probabilities, so no per-word confidence "
                 "exists to show.",

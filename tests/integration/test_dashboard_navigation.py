@@ -18,9 +18,9 @@ from django.utils import timezone
 D = decimal.Decimal
 pytestmark = pytest.mark.django_db
 TODAY = timezone.localdate()
-STAFF_NAV = ["Overview", "Data readiness", "CSP balances", "Money movement", "Review",
-             "SBI comparison", "Month-end outlook", "Operations"]
-VIEWER_NAV = [n for n in STAFF_NAV if n != "SBI comparison"]
+STAFF_NAV = ["Home", "CSPs", "Money movement", "To do", "Month end", "Data health",
+             "More tools"]
+VIEWER_NAV = STAFF_NAV
 
 
 @pytest.fixture(autouse=True)
@@ -84,18 +84,17 @@ def test_sidebar_follows_the_journey_and_hides_staff_items_from_viewers(staff, v
 
 def test_active_item_follows_the_page_and_sibling_pages_keep_their_section(staff):
     cases = {
-        "/dashboard/": "Overview",
-        "/dashboard/readiness/": "Data readiness",
-        "/dashboard/csps/": "CSP balances",
-        "/dashboard/comparisons/": "CSP balances",
+        "/dashboard/": "Home",
+        "/dashboard/readiness/": "Data health",
+        "/dashboard/csps/": "CSPs",
+        "/dashboard/comparisons/": "CSPs",
         "/dashboard/money/": "Money movement",
         "/dashboard/transactions/": "Money movement",
-        "/dashboard/needs-attention/": "Review",
-        "/dashboard/risk/": "Review",
-        "/dashboard/sbi-comparison/": "SBI comparison",
-        "/dashboard/month-end/": "Month-end outlook",
-        "/dashboard/more/": "Operations",
-        "/dashboard/system-health/": "Operations",
+        "/dashboard/needs-attention/": "To do",
+        "/dashboard/risk/": "To do",
+        "/dashboard/month-end/": "Month end",
+        "/dashboard/more/": "More tools",
+        "/dashboard/system-health/": "More tools",
     }
     for url, label in cases.items():
         nav = _nav(staff.get(url).content.decode())
@@ -126,18 +125,18 @@ def test_every_dashboard_page_belongs_to_a_section():
 
 def test_operations_hub_lists_every_tool_and_hides_staff_tools_from_viewers(staff, viewer, client):
     body = client.get("/dashboard/more/").content.decode()
-    for ok in ("Data readiness", "Incentive slabs"):
+    for ok in ("Data health", "Incentive slabs"):
         assert ok in body
-    for hidden in ("Draft messages", "Administration", "API documentation", "System health",
-                   "Live pipeline", "Audit trail", "AI operations", "Assistant monitoring"):
+    for hidden in ("Message drafts", "Administration", "API documentation", "System health",
+                   "Live pipeline", "Audit trail", "AI operations", "Assistant health"):
         assert f"<b>{hidden}</b>" not in body, hidden
     assert "read-only access" in body
     client.logout()
     client.login(username="staff", password="x")
     body = client.get("/dashboard/more/").content.decode()
-    for name in ("Draft messages", "Administration", "API documentation", "System health",
+    for name in ("Message drafts", "Administration", "API documentation", "System health",
                  "Live pipeline", "Audit trail", "AI operations", "AI recommendations",
-                 "Assistant monitoring", "Data readiness", "Incentive slabs"):
+                 "Assistant health", "Data health", "Incentive slabs"):
         assert f"<b>{name}</b>" in body, name
     for href in re.findall(r'<td class="name"><a href="([^"]+)"', body):
         assert href.startswith("/dashboard/")

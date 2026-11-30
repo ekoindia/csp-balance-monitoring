@@ -416,7 +416,7 @@ def test_the_commands_run_the_loop_end_to_end_and_schedule_nothing(complete):
     flow("1A850001", day(3), deposit=3000)
     estimates.compute_daily_estimates(day(6))
     out = StringIO()
-    call_command("freeze_predictions", "--since-days", "30", stdout=out)
+    call_command("freeze_predictions", "--since-days", "60", stdout=out)
     assert "created=6" in out.getvalue() and LivePrediction.objects.count() == 6
     out = StringIO()
     call_command("freeze_predictions", "--date", str(day(5)), stdout=out)

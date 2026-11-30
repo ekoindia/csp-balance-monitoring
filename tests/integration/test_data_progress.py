@@ -221,9 +221,9 @@ def test_error_text_is_for_staff_only(client):
 
 def test_readiness_is_in_the_sidebar_and_hub_and_the_freshness_pill_links_there(viewer):
     html = viewer.get("/dashboard/money/").content.decode()
-    assert 'href="/dashboard/readiness/"' in html and "Data readiness" in html
+    assert 'href="/dashboard/readiness/"' in html and "Data health" in html
     more = viewer.get("/dashboard/more/").content.decode()
-    assert "<b>Data readiness</b>" in more
+    assert "<b>Data health</b>" in more
 
 
 # ---------------------------------------------------------------- the API

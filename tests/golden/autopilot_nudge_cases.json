@@ -16,7 +16,7 @@
     {"name": "entry_not_an_object", "reply": {"drafts": ["1A850001", 7, null]}, "kept": []},
     {"name": "text_trimmed", "reply": {"drafts": [{"csp_code": "1A850001", "text": "  Padded  "}]}, "kept": ["Padded"]},
     {"name": "code_wrong_type_dropped", "reply": {"drafts": [{"csp_code": 12345, "text": "Number code"}]}, "kept": []},
-    {"name": "duplicate_code_both_kept", "reply": {"drafts": [{"csp_code": "1A850001", "text": "First"}, {"csp_code": "1A850001", "text": "Second"}]}, "kept": ["First", "Second"]},
+    {"name": "duplicate_code_keeps_first_only", "reply": {"drafts": [{"csp_code": "1A850001", "text": "First"}, {"csp_code": "1A850001", "text": "Second"}]}, "kept": ["First"]},
     {"name": "extra_fields_ignored", "reply": {"drafts": [{"csp_code": "1A850002", "text": "Fine", "confidence": 0.9}], "note": "x"}, "kept": ["Fine"]},
     {"name": "lowercase_code_dropped", "reply": {"drafts": [{"csp_code": "1a850001", "text": "Case"}]}, "kept": []}
   ]

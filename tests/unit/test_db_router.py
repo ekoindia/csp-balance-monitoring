@@ -25,7 +25,7 @@ def test_migrations_only_ever_run_against_default():
     assert router.allow_migrate("replica", "csp") is False
 
 
-@pytest.mark.django_db(transaction=True, databases=["default", "replica"])
+@pytest.mark.django_db(transaction=True, databases="__all__")
 def test_using_replica_reads_the_same_data_as_default_when_no_real_replica_is_configured():
     """End-to-end proof the abstraction actually works: with no
     DATABASE_REPLICA_URL set, "replica" is configured (config/settings/
@@ -42,7 +42,7 @@ def test_using_replica_reads_the_same_data_as_default_when_no_real_replica_is_co
     assert via_replica.name == "Replica Proof"
 
 
-@pytest.mark.django_db(transaction=True, databases=["default", "replica"])
+@pytest.mark.django_db(transaction=True, databases="__all__")
 def test_default_manager_write_with_no_explicit_using_routes_to_default():
     """PrimaryReplicaRouter.db_for_write always returns "default" — this
     only matters for a call with *no* explicit .using() (QuerySet.db is

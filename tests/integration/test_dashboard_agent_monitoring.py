@@ -124,11 +124,23 @@ def test_action_metrics_reflect_real_actions(logged_in_client, db):
 @pytest.mark.django_db
 def test_approval_metrics_connect_to_real_draft_message_flow(logged_in_client, db):
     from autopilot.agent_tools import create_message_draft
+    from autopilot.models import AgentFinding, AgentTask
     from autopilot.services import approve_draft_message
 
     csp = Csp.objects.create(csp_code="1A850901", name="Approval CSP")
-    draft = create_message_draft(csp.csp_code, "hello")
-    run = AgentRun.objects.create(task="a")
+    task = AgentTask.objects.create(description="verified approval flow")
+    run = AgentRun.objects.create(task="a", agent_name="action_agent", task_fk=task)
+    finding = AgentFinding.objects.create(
+        task=task,
+        source_agent="verification_agent",
+        csp=csp,
+        finding_type="balance_review",
+        evidence={"summary": "verified test evidence"},
+        source="test.fixture",
+        verification_status=AgentFinding.VerificationStatus.VERIFIED,
+    )
+    draft = create_message_draft(csp.csp_code, "hello", run=run, finding=finding)
+    assert draft is not None
     action = AgentAction.objects.create(
         run=run, csp=csp, action_type=AgentAction.ActionType.MESSAGE_DRAFT,
         description="hello", status=AgentAction.Status.PENDING_APPROVAL, draft_message=draft,
