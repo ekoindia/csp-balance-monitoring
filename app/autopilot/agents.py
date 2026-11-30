@@ -36,7 +36,12 @@ from .models import (
     AgentVerification,
     DraftMessage,
 )
-from .nemotron_client import NemotronUnavailable, chat_json, last_interaction_id
+from .nemotron_client import (
+    NemotronUnavailable,
+    chat_json,
+    forget_last_interaction,
+    last_interaction_id,
+)
 
 logger = structlog.get_logger("autopilot.agent")
 
@@ -382,6 +387,7 @@ def _reason_about_verified_findings(
         'never invent one. Respond with ONLY a JSON object, no other text: {"drafts": '
         '[{"csp_code": "...", "text": "..."}, ...]}'
     )
+    forget_last_interaction()
     try:
         result = chat_json(
             system_prompt,

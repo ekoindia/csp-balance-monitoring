@@ -134,9 +134,9 @@ def test_operations_hub_lists_every_tool_and_hides_staff_tools_from_viewers(staf
     client.logout()
     client.login(username="staff", password="x")
     body = client.get("/dashboard/more/").content.decode()
-    for name in ("Message drafts", "Administration", "API documentation",
-                 "Live pipeline", "Audit trail", "AI operations", "AI recommendations",
-                 "Assistant health", "Data health", "Incentive slabs"):
+    for name in ("Message drafts", "Administration", "API documentation", "Update progress",
+                 "Update history", "AI overview", "Assistant progress", "Suggested next steps",
+                 "Assistant health", "Estimate learning", "Data health", "Incentive slabs"):
         assert f"<b>{name}</b>" in body, name
     for href in re.findall(r'<td class="name"><a href="([^"]+)"', body):
         assert href.startswith("/dashboard/")
