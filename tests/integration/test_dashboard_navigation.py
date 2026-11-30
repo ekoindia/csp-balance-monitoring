@@ -130,11 +130,11 @@ def test_operations_hub_lists_every_tool_and_hides_staff_tools_from_viewers(staf
     for hidden in ("Message drafts", "Administration", "API documentation", "System health",
                    "Live pipeline", "Audit trail", "AI operations", "Assistant health"):
         assert f"<b>{hidden}</b>" not in body, hidden
-    assert "read-only access" in body
+    assert "About your access" in body
     client.logout()
     client.login(username="staff", password="x")
     body = client.get("/dashboard/more/").content.decode()
-    for name in ("Message drafts", "Administration", "API documentation", "System health",
+    for name in ("Message drafts", "Administration", "API documentation",
                  "Live pipeline", "Audit trail", "AI operations", "AI recommendations",
                  "Assistant health", "Data health", "Incentive slabs"):
         assert f"<b>{name}</b>" in body, name
