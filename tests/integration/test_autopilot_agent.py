@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import datetime as dt
 import decimal
-from unittest.mock import patch
+from dataclasses import replace
+from unittest.mock import Mock, patch
 
 import pytest
 from autopilot import agent_tools, agents
@@ -79,6 +80,32 @@ def _no_llm():
     return patch("autopilot.agents.chat_json", side_effect=NemotronUnavailable("no key"))
 
 
+def _patch_tool(name, **kwargs):
+    definition = agent_tools.TOOL_REGISTRY[name]
+    return patch.dict(
+        agent_tools.TOOL_REGISTRY,
+        {name: replace(definition, function=Mock(**kwargs))},
+    )
+
+
+def _verified_action_context(csp):
+    """A draft requires a persisted action run and a matching verified finding."""
+    task = AgentTask.objects.create(description="Test verified CSP action")
+    run = agents.AgentRun.objects.create(
+        agent_name="action_agent", task_fk=task, task="Create a reviewed draft"
+    )
+    finding = AgentFinding.objects.create(
+        task=task,
+        source_agent="verification_agent",
+        csp=csp,
+        finding_type="risk_flag",
+        evidence={"balance_evidence": {"current_value": 3000}},
+        source="csp.comparison.at_risk_csps",
+        verification_status=AgentFinding.VerificationStatus.VERIFIED,
+    )
+    return run, finding
+
+
 # ======================================================================
 # TOOL LAYER — unchanged behaviour, just re-verified (including the new
 # current_value/previous_value enrichment on at-risk rows).
@@ -129,8 +156,9 @@ def test_create_message_draft_refuses_unknown_csp(db):
 
 @pytest.mark.django_db
 def test_create_message_draft_refuses_duplicate(declining_csp):
-    assert create_message_draft(declining_csp.csp_code, "First nudge") is not None
-    assert create_message_draft(declining_csp.csp_code, "Second nudge") is None
+    run, finding = _verified_action_context(declining_csp)
+    assert create_message_draft(declining_csp.csp_code, "First nudge", run=run, finding=finding)
+    assert create_message_draft(declining_csp.csp_code, "Second nudge", run=run, finding=finding) is None
     assert DraftMessage.objects.filter(csp=declining_csp).count() == 1
 
 
@@ -174,8 +202,10 @@ def test_coordinator_has_no_direct_tool_access(db):
 
 @pytest.mark.django_db
 def test_action_agent_allowed_to_create_drafts(declining_csp):
+    run, finding = _verified_action_context(declining_csp)
     draft = call_tool(
-        "action_agent", agent_tools.create_message_draft, declining_csp.csp_code, "hi there"
+        "action_agent", agent_tools.create_message_draft, declining_csp.csp_code, "hi there",
+        run=run, finding=finding,
     )
     assert draft is not None
 
@@ -244,7 +274,7 @@ def test_verification_needs_review_when_csp_disappears(declining_csp):
         task = run_csp_operations_agent()
     finding = task.findings.get(finding_type="risk_flag")
 
-    with patch("autopilot.agents.agent_tools.get_csp_context", return_value=None):
+    with _patch_tool("get_csp_context", return_value=None):
         verification = agents.verify_single_finding(finding)
 
     assert verification.result == AgentVerification.Result.NEEDS_REVIEW
@@ -262,7 +292,7 @@ def test_verification_flags_stale_data(declining_csp):
         "csp_code": declining_csp.csp_code, "current_value": 3000.0, "previous_value": 5000.0,
         "trend": "DECLINE", "current_data_status": "stale",
     }
-    with patch("autopilot.agents.agent_tools.get_csp_context", return_value=stale_context):
+    with _patch_tool("get_csp_context", return_value=stale_context):
         verification = agents.verify_single_finding(finding)
 
     finding.refresh_from_db()
@@ -282,7 +312,7 @@ def test_verification_flags_conflicting_data(declining_csp):
         "csp_code": declining_csp.csp_code, "current_value": 1200.0, "previous_value": 5000.0,
         "trend": "DECLINE", "current_data_status": "fresh",
     }
-    with patch("autopilot.agents.agent_tools.get_csp_context", return_value=conflicting_context):
+    with _patch_tool("get_csp_context", return_value=conflicting_context):
         verification = agents.verify_single_finding(finding)
 
     finding.refresh_from_db()
@@ -303,8 +333,8 @@ def test_verification_rejects_when_csp_recovered(declining_csp):
     # Recovery means BOTH signals agree: the context looks healthy AND the
     # canonical at_risk_csps() check no longer flags this CSP.
     with (
-        patch("autopilot.agents.agent_tools.get_csp_context", return_value=recovered_context),
-        patch("autopilot.agents.agent_tools.get_at_risk_csps", return_value=[]),
+        _patch_tool("get_csp_context", return_value=recovered_context),
+        _patch_tool("get_at_risk_csps", return_value=[]),
     ):
         verification = agents.verify_single_finding(finding)
 
@@ -415,10 +445,8 @@ def test_action_agent_never_drafts_for_a_hallucinated_csp_code(declining_csp):
 
 @pytest.mark.django_db
 def test_verify_action_reflects_real_approval_after_it_happens(declining_csp):
-    draft = create_message_draft(declining_csp.csp_code, "Nudge text")
-    from autopilot.models import AgentRun
-
-    run = AgentRun.objects.create(agent_name="action_agent", task="test")
+    run, finding = _verified_action_context(declining_csp)
+    draft = create_message_draft(declining_csp.csp_code, "Nudge text", run=run, finding=finding)
     action = AgentAction.objects.create(
         run=run, csp=declining_csp, action_type=AgentAction.ActionType.MESSAGE_DRAFT,
         description="Nudge text", status=AgentAction.Status.PENDING_APPROVAL, draft_message=draft,
@@ -438,10 +466,8 @@ def test_verify_action_reflects_real_approval_after_it_happens(declining_csp):
 
 @pytest.mark.django_db
 def test_verify_action_reflects_real_rejection(declining_csp):
-    draft = create_message_draft(declining_csp.csp_code, "Nudge text")
-    from autopilot.models import AgentRun
-
-    run = AgentRun.objects.create(agent_name="action_agent", task="test")
+    run, finding = _verified_action_context(declining_csp)
+    draft = create_message_draft(declining_csp.csp_code, "Nudge text", run=run, finding=finding)
     action = AgentAction.objects.create(
         run=run, csp=declining_csp, action_type=AgentAction.ActionType.MESSAGE_DRAFT,
         description="Nudge text", status=AgentAction.Status.PENDING_APPROVAL, draft_message=draft,
@@ -485,14 +511,8 @@ def _recovery_patches(declining_csp, recovered_context):
         return real_at_risk if calls["n"] == 1 else []
 
     return (
-        patch(
-            "autopilot.agents.agent_tools.get_csp_context",
-            new=_fake_tool("get_csp_context", lambda *a, **k: recovered_context),
-        ),
-        patch(
-            "autopilot.agents.agent_tools.get_at_risk_csps",
-            new=_fake_tool("get_at_risk_csps", _at_risk_side_effect),
-        ),
+        _patch_tool("get_csp_context", side_effect=lambda *a, **k: recovered_context),
+        _patch_tool("get_at_risk_csps", side_effect=_at_risk_side_effect),
     )
 
 
