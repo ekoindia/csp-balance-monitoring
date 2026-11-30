@@ -1,0 +1,19 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Verification · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div><h1>Verification</h1>
+  <p class="lede">The independent re-check of each assistant finding, re-derived from the same stored data that produced it. A finding is not treated as fact until this check agrees.</p></div></div>
+{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="body"><form class="filters" method="get"><label>Result<select name="result" data-autosubmit><option value="">All</option>{% for value, label in result_choices %}<option value="{{ value }}"{% if result_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label></form>
+    <p class="small muted" style="margin-top:8px">{{ total|intc }} match.</p></div>
+  <div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>CSP</th><th>Finding</th><th>Checked by</th><th>Result</th><th>Reasoning</th></tr></thead><tbody>
+    {% for v in verifications %}
+    <tr><td>{{ v.verified_at|date:"j M, g:i a" }}</td><td>{% if v.finding.csp %}<a href="{% url 'dashboard:csp_detail' v.finding.csp_id %}">{{ v.finding.csp.name|default:v.finding.csp_id }}</a>{% else %}<span class="muted">Network-wide</span>{% endif %}</td>
+      <td>{{ v.finding.finding_type }}</td><td class="mono">{{ v.verifier_agent }}</td><td>{% include "dashboard/components/badge.html" with tone=v.result|state_tone text=v.get_result_display %}</td><td class="small">{{ v.reasoning|default:"—"|truncatechars:110 }}</td></tr>
+    {% empty %}<tr><td colspan="6">{% include "dashboard/components/empty.html" with title="No verifications yet" text="Every finding is re-checked before it can lead to an action." %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

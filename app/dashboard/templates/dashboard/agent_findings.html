@@ -1,0 +1,20 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Assistant findings · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div><h1>Assistant findings</h1>
+  <p class="lede">Each claim a specialist assistant has handed on, with its verification outcome. A finding is an AI suggestion until the independent check agrees.</p></div></div>
+{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="body"><form class="filters" method="get"><label>Verification<select name="status" data-autosubmit><option value="">All</option>{% for value, label in status_choices %}<option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label></form>
+    <p class="small muted" style="margin-top:8px">{{ total|intc }} match.</p></div>
+  <div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>CSP</th><th>Finding</th><th>Assistant</th><th>Source</th><th>Verification</th></tr></thead><tbody>
+    {% for f in findings %}
+    <tr><td>{{ f.created_at|date:"j M, g:i a" }}</td><td>{% if f.csp %}<a href="{% url 'dashboard:csp_detail' f.csp_id %}">{{ f.csp.name|default:f.csp_id }}</a><span class="sub mono">{{ f.csp_id }}</span>{% else %}<span class="muted">Network-wide</span>{% endif %}</td>
+      <td>{{ f.finding_type }}</td><td class="mono">{{ f.source_agent }}</td><td class="small muted">{{ f.source }}</td>
+      <td>{% include "dashboard/components/badge.html" with tone=f.verification_status|state_tone text=f.get_verification_status_display %}</td></tr>
+    {% empty %}<tr><td colspan="6">{% include "dashboard/components/empty.html" with title="No assistant findings yet" text="Findings appear once the CSP operations assistant has run." %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

@@ -1,0 +1,11 @@
+{% extends "dashboard/base.html" %}
+{% block title %}Administration · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / Administration</div>
+  <h1>Administration</h1>
+  <p class="lede">Users, API keys and the raw records, in the administration console. It runs under your own sign-in, so you can do here exactly what you could at <span class="mono">/admin/</span>.</p></div></div>
+{% endblock %}
+{% block content %}
+<iframe class="embed" src="{{ url_prefix }}/admin/" title="Administration console"></iframe>
+{% endblock %}

@@ -1,0 +1,47 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Trends · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <h1>Trends</h1>
+    <p class="lede">How activity and account numbers move over time. Workbook activity is context for the balances; it is not part of the average balance.</p>
+  </div>
+  <form class="filters" method="get">
+    <label>From<input type="date" name="from" value="{{ selected_from }}" min="{{ min_date }}" max="{{ max_date }}"></label>
+    <label>To<input type="date" name="to" value="{{ selected_to }}" min="{{ min_date }}" max="{{ max_date }}"></label>
+    <button class="btn primary" type="submit">Apply</button>
+  </form>
+</div>
+{% endblock %}
+{% block content %}
+{% if not has_activity_data %}
+  {% include "dashboard/components/callout.html" with tone="info" text="No transaction activity has been ingested yet, so the activity charts are empty. Account numbers below do not depend on it." %}
+{% endif %}
+<section class="grid g4" aria-label="Totals for the selected days">
+  {% include "dashboard/components/stat.html" with label="Transactions" value=kpis.txn_count|intc hint="Approved types over the selected days." %}
+  {% include "dashboard/components/stat.html" with label="Value" value=kpis.txn_amount|inr hint="Sum of amounts." %}
+  {% include "dashboard/components/stat.html" with label="Net pool flow" value=kpis.net_flow|signed_inr hint="Cash into the pool minus cash out." %}
+  {% include "dashboard/components/stat.html" with label="On-us transactions" value=kpis.onus_txn_count|intc hint="The four on-us types." %}
+</section>
+
+<section class="grid g2">
+  <div class="card"><header><div><h2>Transactions per day</h2></div></header><div class="body">{{ charts.counts|json_script:"chart-counts" }}{% include "dashboard/components/chart.html" with id="chart-counts" %}</div></div>
+  <div class="card"><header><div><h2>Value per day</h2></div></header><div class="body">{{ charts.amounts|json_script:"chart-amounts" }}{% include "dashboard/components/chart.html" with id="chart-amounts" %}</div></div>
+</section>
+
+<section class="grid g2">
+  <div class="card"><header><div><h2>Customer accounts</h2><p>{% if latest_account_growth %}{{ latest_account_growth.total_accounts|intc }} accounts on {{ latest_account_growth.date|date:"j M" }}{% if latest_account_growth.net_new is not None %}, {{ latest_account_growth.net_new|signed }} since the previous reading{% endif %}.{% else %}No readings yet.{% endif %}</p></div></header>
+    <div class="body">{{ charts.accounts|json_script:"chart-accounts" }}{% include "dashboard/components/chart.html" with id="chart-accounts" %}</div></div>
+  <div class="card"><header><div><h2>Production month, {{ month }}</h2><p>From the Calling Sheet, unaffected by estimates.</p></div></header>
+    <div class="body"><dl class="kv"><dt>CSPs with a monthly figure</dt><dd>{{ csp_with_data|intc }}</dd>
+      <dt>Improving</dt><dd>{{ trend_counts.improving|intc }}</dd><dt>Stable</dt><dd>{{ trend_counts.stable|intc }}</dd><dt>Declining</dt><dd>{{ trend_counts.declining|intc }}</dd>
+      {% for slab, n in slab_distribution.items %}<dt>Slab {{ slab }}</dt><dd>{{ n|intc }}</dd>{% endfor %}</dl></div></div>
+</section>
+
+<section class="card">
+  <header><div><h2>Workbook, today against yesterday</h2></div></header>
+  <div class="body"><dl class="kv"><dt>Transactions</dt><dd>{{ txn_count_comparison.current_value|intc }} vs {{ txn_count_comparison.previous_value|intc }}{% if txn_count_comparison.abs_change is not None %} ({{ txn_count_comparison.abs_change|signed }}){% endif %}</dd>
+    <dt>Value</dt><dd>{{ txn_amount_comparison.current_value|inr }} vs {{ txn_amount_comparison.previous_value|inr }}{% if txn_amount_comparison.abs_change is not None %} ({{ txn_amount_comparison.abs_change|signed_inr }}){% endif %}</dd></dl>
+    <p class="small muted" style="margin-top:8px">A dash means the workbook has no row for that day yet; it is not zero.</p></div>
+</section>
+{% endblock %}

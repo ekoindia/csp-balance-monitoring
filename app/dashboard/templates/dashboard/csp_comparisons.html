@@ -1,0 +1,49 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Day by day · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <h1>Day by day</h1>
+    <p class="lede">SBI-reported balance, workbook activity and slab for every CSP on two dates: {{ current_date }} against {{ comparison_date|default:"no comparison date" }}. A dash means a day has no reading; it is never treated as a fall.</p>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<section class="card"><div class="body">
+  <form method="get" class="filters">
+    <label>Transaction types<select name="mode"><option value="overall"{% if mode == "overall" %} selected{% endif %}>All approved</option><option value="onus"{% if mode == "onus" %} selected{% endif %}>On-us only</option></select></label>
+    <label>Date<input type="date" name="current_date" value="{{ current_date }}"></label>
+    <label>Compare with<select name="comparison_type" data-autosubmit><option value="yesterday"{% if comparison_type == "yesterday" %} selected{% endif %}>Yesterday</option><option value="same_date_previous_month"{% if comparison_type == "same_date_previous_month" %} selected{% endif %}>Same date last month</option><option value="custom"{% if comparison_type == "custom" %} selected{% endif %}>A date I choose</option></select></label>
+    {% if comparison_type == "custom" %}<label>Chosen date<input type="date" name="comparison_date" value="{{ custom_comparison_date }}"></label>{% endif %}
+    <label>Find a CSP<input type="search" name="q" value="{{ q }}" placeholder="Name or code"></label>
+    <label>Movement<select name="trend" data-autosubmit><option value="">All</option><option value="GROWTH"{% if trend_filter == "GROWTH" %} selected{% endif %}>Growing</option><option value="DECLINE"{% if trend_filter == "DECLINE" %} selected{% endif %}>Declining</option><option value="NO_CHANGE"{% if trend_filter == "NO_CHANGE" %} selected{% endif %}>No change</option><option value="NO_DATA"{% if trend_filter == "NO_DATA" %} selected{% endif %}>No data</option></select></label>
+    <button class="btn primary" type="submit">Apply</button>
+  </form></div></section>
+
+<section class="grid g4" aria-label="Summary">
+  {% include "dashboard/components/stat.html" with label="CSPs compared" value=total_csps|intc hint="Tracked CSPs." %}
+  {% include "dashboard/components/stat.html" with label="Growing" value=trend_counts.GROWTH|intc hint="Balance up on the comparison date." %}
+  {% include "dashboard/components/stat.html" with label="Declining" value=trend_counts.DECLINE|intc hint="Balance down on the comparison date." %}
+  {% include "dashboard/components/stat.html" with label="No reading to compare" value=trend_counts.NO_DATA|intc hint="Missing on one of the two days." %}
+</section>
+<p class="small muted">Average change across CSPs: {{ avg_network_change_pct|pct1 }}. Total change in balance per account: {{ total_balance_change|signed_inr }}. Largest single fall: {{ largest_decline|signed_inr }}.</p>
+
+{% if at_risk_flags %}
+<section class="card"><header><div><h2>At risk</h2><p>Each flag states its reason.</p></div></header>
+  <div class="body">{% for f in at_risk_flags|slice:":10" %}<div style="padding:6px 0;border-bottom:1px solid var(--line)"><a href="{% url 'dashboard:csp_detail' f.csp_code %}"><b>{{ f.csp_name }}</b></a> {% for r in f.reasons %}<span class="badge warn" style="margin-left:6px">{{ r }}</span>{% endfor %}</div>{% endfor %}</div></section>
+{% endif %}
+
+<section class="card">
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>CSP</th><th class="num">{{ current_date }}</th><th class="num">{{ comparison_date|default:"Comparison" }}</th><th class="num">Change</th><th>Slab</th><th class="num">Transactions</th><th>Data</th></tr></thead><tbody>
+    {% for r in rows_shown %}
+    <tr><td class="name"><a href="{% url 'dashboard:csp_detail' r.csp_code %}"><b>{{ r.csp_name }}</b></a><span class="sub mono">{{ r.csp_code }}</span></td>
+      <td class="num">{{ r.current_value|inr }}</td><td class="num">{{ r.previous_value|inr }}</td>
+      <td class="num">{% if r.pct_change is None %}<span class="muted">No comparison</span>{% else %}{{ r.pct_change|pct1 }}<span class="sub">{{ r.abs_change|signed_inr }}</span>{% endif %}</td>
+      <td>{{ r.current_slab|default:"—" }}{% if r.slab_upgraded %} <span class="badge ok">Up from {{ r.previous_slab }}</span>{% elif r.slab_downgraded %} <span class="badge warn">Down from {{ r.previous_slab }}</span>{% endif %}</td>
+      <td class="num">{{ r.txn_count_current|intc }}</td>
+      <td>{% include "dashboard/components/badge.html" with tone=r.current_data_status|state_tone text=r.current_data_status|capfirst %}</td></tr>
+    {% empty %}<tr><td colspan="7">{% include "dashboard/components/empty.html" with title="No CSP matches" text="Change the filters or the dates." href="?" go="Clear filters" %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

@@ -1,0 +1,2320 @@
+"""
+Server-rendered dashboard views — staff-login-gated (Phase: "full web app").
+
+Deliberately reads through the exact same `csp.services` functions the
+public API uses (api/v1/*.py) rather than duplicating query logic — the API
+and this UI are two consumers of one domain layer, per the architecture
+established in docs/ARCHITECTURE.md.
+
+No API key involved anywhere here: this UI renders server-side with the
+request's own Django session, so no credential ever reaches the browser.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import decimal
+
+from autopilot import activity as agent_activity_service
+from autopilot import agent_tools as agent_tool_catalog
+from autopilot import evaluations as agent_evaluations_service
+from autopilot import monitoring as agent_monitoring_service
+from autopilot import quality as agent_quality_service
+from autopilot.feedback import MAX_TEXT_CHARS
+from autopilot.knowledge import (
+    KnowledgeIngestionError,
+    save_document_content,
+    search_knowledge_base,
+)
+from autopilot.models import (
+    AgentAction,
+    AgentFinding,
+    AgentGovernanceRecord,
+    AgentGuardrailEvent,
+    AgentInteraction,
+    AgentMemory,
+    AgentTask,
+    AgentToolCall,
+    AgentVerification,
+    AnomalyFlag,
+    DraftMessage,
+    Insight,
+    KnowledgeDocument,
+    KnowledgeEvalCase,
+    KnowledgeEvalRun,
+    PriorityCall,
+)
+from autopilot.services import (
+    approve_draft_message,
+    edit_and_approve_draft,
+    reject_draft_message,
+)
+from autopilot.tasks import enqueue_agent_run
+from bankflow import explain, outlook, sbi_comparison
+from bankflow import intelligence as bankflow_intelligence
+from common.cache import cache_aside
+from csp import comparison, services
+from csp.models import Csp, DailyBalance, IngestLog, MonthlySummary
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.db import connection
+from django.db.models import Count, Max, Min, Q
+from django.http import Http404, HttpResponseForbidden, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from learning import feedback as learning_feedback
+from learning import overview as learning_overview_service
+from learning.models import LivePrediction, PredictionFeedback
+
+from . import pipeline_state, plain, shell
+from .charts import points as chart_points
+from .charts import querystring
+from .charts import spec as chart_spec
+from .forms import (
+    AgentGovernanceForm,
+    AgentMemoryForm,
+    KnowledgeDocumentForm,
+    KnowledgeEvalCaseForm,
+)
+from .pipeline_sse import stream_pipeline_events
+from .templatetags.fmt import inr
+
+
+def _decimal_to_float(value):
+    return float(value) if isinstance(value, decimal.Decimal) else value
+
+
+def _parse_date(value: str | None) -> dt.date | None:
+    """Best-effort ISO date parse for query params — bad/missing input just
+    means "no filter" rather than a 500 or a raw-SQL surprise."""
+    if not value:
+        return None
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _paginate(request, *, page_size: int = 25) -> tuple[int, int, int]:
+    """Shared ?page= handling (Phase 11 productization) — same convention
+    `transactions()` already used, extracted so the new list pages below
+    don't each reimplement it. Returns (page, offset, page_size)."""
+    try:
+        page = max(1, int(request.GET.get("page", "1")))
+    except ValueError:
+        page = 1
+    return page, (page - 1) * page_size, page_size
+
+
+@login_required
+def api_docs(request):
+    """Embeds django-ninja's own Swagger UI (/api/v1/docs) in an iframe so
+    it reads as part of the app instead of a disconnected page — see
+    config/settings/base.py X_FRAME_OPTIONS (SAMEORIGIN, deliberately).
+
+    Staff-only: this is an operational/integration surface (how to call the
+    API), not a monitoring view — non-staff accounts get the read-only
+    dashboard (Overview/Trends/CSP detail) without it. See admin_embed
+    below for the same access-control pattern."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("API docs are restricted to staff accounts.")
+    return render(request, "dashboard/api_docs.html")
+
+
+@login_required
+def admin_embed(request):
+    """Embeds Django's own /admin/ in an iframe — same treatment as
+    api_docs above — so staff never leave the app's own chrome/nav.
+    Gated on is_staff: Django's admin already enforces its own permission
+    checks inside the iframe, but a non-staff user landing on a blank
+    "you don't have permission" frame is a worse experience than just
+    not offering the link/route at all."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Admin access is restricted to staff accounts.")
+    return render(request, "dashboard/admin_embed.html")
+
+
+_QUICK_ACTION_COMMANDS = {
+    "ingest_calling_sheet": "ingest_calling_sheet",
+    "ingest_transactions": "ingest_transactions",
+    "sync_daily_snapshots": "sync_daily_snapshots",
+    "sync_monthly_summary": "sync_monthly_summary",
+    "run_autopilot": "run_autopilot",
+}
+
+
+@login_required
+def system_health(request):
+    """Admin / System Health landing page — real, computed status only
+    (no fake "all green" dashboard). Quick actions are a fixed whitelist
+    of already-existing, idempotent management commands (never an
+    arbitrary command string from the request) — same safety property
+    Django admin's own bulk actions already have. Staff-only: these are
+    privileged operational triggers, not monitoring."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("System Health is restricted to staff accounts.")
+
+    action_result = None
+    if request.method == "POST":
+        action = request.POST.get("action")
+        command = _QUICK_ACTION_COMMANDS.get(action)
+        if command:
+            try:
+                call_command(command)
+                action_result = f"'{command}' ran successfully."
+            except Exception as exc:  # noqa: BLE001 — surface any failure to the operator, don't crash the page
+                action_result = f"'{command}' failed: {exc}"
+        return render(
+            request,
+            "dashboard/system_health.html",
+            _system_health_context(action_result=action_result),
+        )
+
+    db_ok = True
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+    except Exception:
+        db_ok = False
+
+    return render(request, "dashboard/system_health.html", _system_health_context(db_ok=db_ok))
+
+
+def _system_health_context(*, db_ok: bool = True, action_result: str | None = None) -> dict:
+    freshness = services.get_data_freshness()
+    bounds = services.get_daily_activity_date_bounds()
+    balance_dates = DailyBalance.objects.aggregate(
+        earliest=Min("balance_date"), latest=Max("balance_date")
+    )
+    balance_bounds = (
+        (balance_dates["earliest"], balance_dates["latest"]) if balance_dates["earliest"] else None
+    )
+
+    recent_failed = list(
+        IngestLog.objects.filter(status=IngestLog.Status.FAILED).order_by("-started_at")[:10]
+    )
+    recent_logs = list(IngestLog.objects.order_by("-started_at")[:15])
+
+    config_status = {
+        "Google Sheets (CALLING SHEET)": bool(
+            settings.GOOGLE_SERVICE_ACCOUNT_FILE and settings.CALLING_SHEET_ID
+        ),
+        "Nemotron AI": bool(settings.NEMOTRON_API_KEY),
+    }
+
+    return {
+        "db_ok": db_ok,
+        "freshness": freshness,
+        "activity_bounds": bounds,
+        "balance_bounds": balance_bounds,
+        "recent_failed": recent_failed,
+        "recent_logs": recent_logs,
+        "config_status": config_status,
+        "action_result": action_result,
+        "quick_actions": list(_QUICK_ACTION_COMMANDS.keys()),
+    }
+
+
+@login_required
+def pipeline(request):
+    """Data Pipeline — live visualization of real ingestion/agent execution
+    state (Phase: live agentic pipeline, 2026-09-21). The page itself just
+    renders the current snapshot for the first paint; everything after that
+    updates via the SSE stream (pipeline_events) without a reload. No new
+    job-tracking system — pipeline_state.py reads the exact same
+    IngestLog/AgentRun/AgentFinding/AgentAction/AgentVerification rows and
+    lock keys the rest of the app already writes."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Data Pipeline is restricted to staff accounts.")
+
+    snapshot = pipeline_state.get_snapshot()
+    groups = [
+        (
+            "Data in",
+            [
+                ("calling_sheet", "Calling Sheet"),
+                ("transactions", "Transactions"),
+                ("postgres", "Database"),
+                ("snapshots", "Daily snapshots"),
+            ],
+        ),
+        (
+            "Assistants",
+            [
+                ("autopilot", "AI autopilot"),
+                ("balance_agent", "Balance assistant"),
+                ("transaction_agent", "Transaction assistant"),
+                ("risk_agent", "Risk assistant"),
+            ],
+        ),
+        ("Outcomes", [("findings", "AI findings"), ("actions", "Actions and approvals")]),
+    ]
+    return render(
+        request,
+        "dashboard/pipeline.html",
+        {
+            "groups": groups,
+            "initial_snapshot": snapshot,
+            "initial_timeline": pipeline_state.get_activity_timeline(),
+        },
+    )
+
+
+@login_required
+def pipeline_events(request):
+    """GET /dashboard/pipeline/events — the SSE stream. See
+    dashboard/pipeline_sse.py for why it's a short, auto-reconnecting
+    stream rather than one held open indefinitely."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Data Pipeline is restricted to staff accounts.")
+    return stream_pipeline_events(request)
+
+
+@login_required
+def pipeline_history(request):
+    """GET /dashboard/pipeline/history — real past executions (History
+    mode). JSON only; the page's own JS renders it."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Data Pipeline is restricted to staff accounts.")
+    node_key = request.GET.get("node") or None
+    page, _, page_size = _paginate(request)
+    return JsonResponse(pipeline_state.get_history(node_key, page=page, page_size=page_size))
+
+
+@login_required
+def pipeline_node_detail(request, node_key: str):
+    """GET /dashboard/pipeline/node/<key> — real detail for one node,
+    for the click-to-expand panel."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Data Pipeline is restricted to staff accounts.")
+    return JsonResponse(pipeline_state.get_node_detail(node_key))
+
+
+@login_required
+def messaging(request):
+    """Nemotron-drafted CSP nudges (autopilot.models.DraftMessage), with an
+    Approve/Reject action per message — the dashboard-native counterpart to
+    DraftMessageAdmin's bulk actions, same underlying service functions
+    (autopilot.services.approve_draft_message/reject_draft_message) so the
+    two surfaces can never enforce different rules about what "approved"
+    means. Staff-only: same reasoning as api_docs/admin_embed above — this
+    is an operational surface, not read-only monitoring."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Messaging is restricted to staff accounts.")
+
+    if request.method == "POST":
+        message = get_object_or_404(DraftMessage, pk=request.POST.get("message_id"))
+        action = request.POST.get("action")
+        if action == "approve":
+            approve_draft_message(message, request.user)
+        elif action == "edit_approve":
+            edit_and_approve_draft(message, request.user, request.POST.get("text", ""))
+        elif action == "reject":
+            reject_draft_message(message, request.user)
+        return redirect(request.get_full_path())
+
+    status_filter = request.GET.get("status", "")
+    messages_qs = DraftMessage.objects.select_related("csp", "reviewed_by", "interaction").order_by(
+        "-generated_at"
+    )
+    if status_filter:
+        messages_qs = messages_qs.filter(status=status_filter)
+
+    status_rows = [
+        (value, label, DraftMessage.objects.filter(status=value).count())
+        for value, label in DraftMessage.Status.choices
+    ]
+
+    shown = list(messages_qs[:200])
+    for message in shown:
+        message.why = _draft_why(message)
+    return render(
+        request,
+        "dashboard/messaging.html",
+        {
+            "messages": shown,
+            "max_text_chars": MAX_TEXT_CHARS,
+            "status_filter": status_filter,
+            "status_rows": status_rows,
+            "total_count": DraftMessage.objects.count(),
+        },
+    )
+
+
+@login_required
+def agent_memory(request):
+    """Staff workspace for submitting and reviewing curated agent memory."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Agent memory is restricted to staff accounts.")
+
+    if request.method == "POST":
+        action = request.POST.get("action", "create")
+        if action in ("create", "save"):
+            instance = None
+            if action == "save":
+                instance = get_object_or_404(AgentMemory, pk=request.POST.get("memory_id"))
+                if instance.status != AgentMemory.Status.DRAFT or not (
+                    request.user.is_superuser or instance.created_by_id == request.user.pk
+                ):
+                    return HttpResponseForbidden("You can edit only your own draft memories.")
+            form = AgentMemoryForm(request.POST, instance=instance)
+            if form.is_valid():
+                entry = form.save(commit=False)
+                if not entry.created_by_id:
+                    entry.created_by = request.user
+                entry.save()
+                messages.success(
+                    request, "Memory draft saved. A superuser must approve it before use."
+                )
+                return redirect("dashboard:agent_memory")
+            editing_id = instance.pk if instance else None
+        else:
+            entry = get_object_or_404(AgentMemory, pk=request.POST.get("memory_id"))
+            if action == "activate":
+                if not request.user.is_superuser:
+                    return HttpResponseForbidden("Only a superuser can approve memory.")
+                if entry.status != AgentMemory.Status.DRAFT:
+                    messages.error(request, "Only draft entries can be approved.")
+                else:
+                    entry.status = AgentMemory.Status.ACTIVE
+                    entry.approved_by = request.user
+                    entry.approved_at = timezone.now()
+                    entry.save()
+                    messages.success(request, "Memory approved and available to retrieval.")
+            elif action == "archive":
+                if not (request.user.is_superuser or entry.created_by_id == request.user.pk):
+                    return HttpResponseForbidden("You can archive only your own memory entries.")
+                if entry.status == AgentMemory.Status.ARCHIVED:
+                    messages.error(request, "This memory is already archived.")
+                else:
+                    entry.status = AgentMemory.Status.ARCHIVED
+                    entry.archived_by = request.user
+                    entry.archived_at = timezone.now()
+                    entry.save()
+                    messages.success(request, "Memory archived and excluded from retrieval.")
+            return redirect("dashboard:agent_memory")
+    else:
+        editing_id = None
+        instance = None
+        edit_id = request.GET.get("edit")
+        if edit_id:
+            instance = get_object_or_404(AgentMemory, pk=edit_id)
+            if instance.status != AgentMemory.Status.DRAFT or not (
+                request.user.is_superuser or instance.created_by_id == request.user.pk
+            ):
+                return HttpResponseForbidden("You can edit only your own draft memories.")
+            editing_id = instance.pk
+        form = AgentMemoryForm(instance=instance)
+
+    status_filter = request.GET.get("status", "")
+    search = request.GET.get("q", "").strip()[:100]
+    scope_filter = request.GET.get("scope", "")
+    kind_filter = request.GET.get("kind", "")
+    csp_filter = request.GET.get("csp", "")
+    rows = AgentMemory.objects.select_related("csp", "created_by", "approved_by", "archived_by")
+    if status_filter in AgentMemory.Status.values:
+        rows = rows.filter(status=status_filter)
+    if scope_filter in AgentMemory.Scope.values:
+        rows = rows.filter(scope=scope_filter)
+    if kind_filter in AgentMemory.Kind.values:
+        rows = rows.filter(kind=kind_filter)
+    if csp_filter:
+        rows = rows.filter(csp_id=csp_filter)
+    if search:
+        rows = rows.filter(
+            Q(title__icontains=search)
+            | Q(content__icontains=search)
+            | Q(source__icontains=search)
+            | Q(source_ref__icontains=search)
+            | Q(csp__csp_code__icontains=search)
+            | Q(csp__name__icontains=search)
+        )
+    counts = {
+        status: AgentMemory.objects.filter(status=status).count()
+        for status, _label in AgentMemory.Status.choices
+    }
+    page, offset, page_size = _paginate(request, page_size=50)
+    total = rows.count()
+    shown = list(rows[offset : offset + page_size])
+    for entry in shown:
+        entry.can_approve = request.user.is_superuser and entry.status == AgentMemory.Status.DRAFT
+        entry.can_edit = entry.status == AgentMemory.Status.DRAFT and (
+            request.user.is_superuser or entry.created_by_id == request.user.pk
+        )
+        entry.can_archive = entry.status != AgentMemory.Status.ARCHIVED and (
+            request.user.is_superuser or entry.created_by_id == request.user.pk
+        )
+        entry.is_expired = entry.expires_at is not None and entry.expires_at <= timezone.now()
+    return render(
+        request,
+        "dashboard/agent_memory.html",
+        {
+            "form": form,
+            "editing_id": editing_id,
+            "memories": shown,
+            "status_filter": status_filter,
+            "scope_filter": scope_filter,
+            "kind_filter": kind_filter,
+            "csp_filter": csp_filter,
+            "search": search,
+            "status_choices": AgentMemory.Status.choices,
+            "scope_choices": AgentMemory.Scope.choices,
+            "kind_choices": AgentMemory.Kind.choices,
+            "csps": Csp.objects.order_by("name", "csp_code"),
+            "status_counts": counts,
+            "page": page,
+            "total": total,
+            "total_pages": max(1, -(-total // page_size)),
+            "now": timezone.now(),
+        },
+    )
+
+
+@login_required
+def knowledge_base(request):
+    """Staff library for source-backed documents and searchable excerpts."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("The knowledge base is restricted to staff accounts.")
+
+    if request.method == "POST":
+        action = request.POST.get("action", "create")
+        if action in ("create", "save"):
+            instance = None
+            if action == "save":
+                instance = get_object_or_404(KnowledgeDocument, pk=request.POST.get("document_id"))
+                if instance.status != KnowledgeDocument.Status.DRAFT or not (
+                    request.user.is_superuser or instance.created_by_id == request.user.pk
+                ):
+                    return HttpResponseForbidden("You can edit only your own draft documents.")
+            form = KnowledgeDocumentForm(request.POST, request.FILES, instance=instance)
+            if form.is_valid():
+                document = form.save(commit=False)
+                if not document.created_by_id:
+                    document.created_by = request.user
+                try:
+                    save_document_content(
+                        document,
+                        upload=form.cleaned_data.get("file"),
+                        pasted_text=form.cleaned_data.get("content_text") or "",
+                    )
+                except (KnowledgeIngestionError, ValidationError) as exc:
+                    form.add_error(None, str(exc))
+                else:
+                    messages.success(
+                        request,
+                        "Document saved as a draft. A superuser must approve it before retrieval.",
+                    )
+                    return redirect("dashboard:knowledge_base")
+            editing_id = instance.pk if instance else None
+        else:
+            document = get_object_or_404(KnowledgeDocument, pk=request.POST.get("document_id"))
+            if action == "approve":
+                if not request.user.is_superuser:
+                    return HttpResponseForbidden(
+                        "Only a superuser can approve knowledge documents."
+                    )
+                if document.status != KnowledgeDocument.Status.DRAFT:
+                    messages.error(request, "Only draft documents can be approved.")
+                elif not document.chunks.exists():
+                    messages.error(request, "This document has no searchable excerpts.")
+                else:
+                    document.status = KnowledgeDocument.Status.ACTIVE
+                    document.approved_by = request.user
+                    document.approved_at = timezone.now()
+                    document.save()
+                    messages.success(
+                        request, "Document approved and available to knowledge retrieval."
+                    )
+            elif action == "archive":
+                if not (request.user.is_superuser or document.created_by_id == request.user.pk):
+                    return HttpResponseForbidden("You can archive only your own documents.")
+                if document.status == KnowledgeDocument.Status.ARCHIVED:
+                    messages.error(request, "This document is already archived.")
+                else:
+                    document.status = KnowledgeDocument.Status.ARCHIVED
+                    document.archived_by = request.user
+                    document.archived_at = timezone.now()
+                    document.save()
+                    messages.success(request, "Document archived and excluded from retrieval.")
+            return redirect("dashboard:knowledge_base")
+    else:
+        instance = None
+        edit_id = request.GET.get("edit")
+        if edit_id:
+            instance = get_object_or_404(KnowledgeDocument, pk=edit_id)
+            if instance.status != KnowledgeDocument.Status.DRAFT or not (
+                request.user.is_superuser or instance.created_by_id == request.user.pk
+            ):
+                return HttpResponseForbidden("You can edit only your own draft documents.")
+        editing_id = instance.pk if instance else None
+        form = KnowledgeDocumentForm(instance=instance)
+
+    status_filter = request.GET.get("status", "")
+    category_filter = request.GET.get("category", "")
+    search = request.GET.get("q", "").strip()[:100]
+    lookup = request.GET.get("lookup", "").strip()[:300]
+    documents = KnowledgeDocument.objects.select_related(
+        "created_by", "approved_by", "archived_by"
+    ).annotate(chunk_total=Count("chunks"))
+    if status_filter in KnowledgeDocument.Status.values:
+        documents = documents.filter(status=status_filter)
+    if category_filter in KnowledgeDocument.Category.values:
+        documents = documents.filter(category=category_filter)
+    if search:
+        documents = documents.filter(
+            Q(title__icontains=search)
+            | Q(source__icontains=search)
+            | Q(source_reference__icontains=search)
+            | Q(content_text__icontains=search)
+        )
+    counts = {
+        status: KnowledgeDocument.objects.filter(status=status).count()
+        for status, _label in KnowledgeDocument.Status.choices
+    }
+    page, offset, page_size = _paginate(request, page_size=25)
+    total = documents.count()
+    shown = list(documents[offset : offset + page_size])
+    for document in shown:
+        document.can_approve = (
+            request.user.is_superuser and document.status == KnowledgeDocument.Status.DRAFT
+        )
+        document.can_edit = document.status == KnowledgeDocument.Status.DRAFT and (
+            request.user.is_superuser or document.created_by_id == request.user.pk
+        )
+        document.can_archive = document.status != KnowledgeDocument.Status.ARCHIVED and (
+            request.user.is_superuser or document.created_by_id == request.user.pk
+        )
+    results = search_knowledge_base(lookup, limit=10) if lookup else []
+    return render(
+        request,
+        "dashboard/knowledge_base.html",
+        {
+            "form": form,
+            "editing_id": editing_id,
+            "documents": shown,
+            "status_filter": status_filter,
+            "category_filter": category_filter,
+            "search": search,
+            "lookup": lookup,
+            "results": results,
+            "status_choices": KnowledgeDocument.Status.choices,
+            "category_choices": KnowledgeDocument.Category.choices,
+            "status_counts": counts,
+            "page": page,
+            "total": total,
+            "total_pages": max(1, -(-total // page_size)),
+        },
+    )
+
+
+# What the assistant was shown for one CSP, in plain words. Only keys it was really given appear.
+_WHY_LABELS = (
+    ("slab", "Current slab", str),
+    ("gap", "Gap to the next slab", inr),
+    ("reason", "Why this CSP was picked", str),
+    ("trend_flag", "Trend", str),
+    ("mom_change_pct", "Change on last month (%)", str),
+    ("account_count", "Accounts", str),
+    ("net_new_accounts", "Net new accounts", str),
+)
+
+
+def _draft_why(message) -> list[tuple[str, str]]:
+    """The figures the assistant was given for this draft, from the snapshot stored with it
+    (not re-read from live data, which may have changed since)."""
+    ctx = message.context or {}
+    return [
+        (label, str(fmt(ctx[key])))
+        for key, label, fmt in _WHY_LABELS
+        if ctx.get(key) not in (None, "")
+    ]
+
+
+@login_required
+def agent_quality(request):
+    """How the assistant is doing, measured from what people did with its output. Staff-only,
+    like Messaging. Reads autopilot.quality, the same function the API serves."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Assistant quality is restricted to staff accounts.")
+    try:
+        days = int(request.GET.get("days", 30))
+    except ValueError:
+        days = 30
+    return render(
+        request,
+        "dashboard/agent_quality.html",
+        {"q": agent_quality_service.agent_quality(days), "windows": (7, 30, 90)},
+    )
+
+
+@login_required
+def knowledge_evaluations(request):
+    """Manage labeled retrieval cases and inspect repeatable retrieval scores."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Knowledge evaluations are restricted to staff accounts.")
+
+    form = KnowledgeEvalCaseForm()
+    if request.method == "POST" and request.POST.get("action") == "add_case":
+        form = KnowledgeEvalCaseForm(request.POST)
+        if form.is_valid():
+            case = form.save(commit=False)
+            case.created_by = request.user
+            case.save()
+            form.save_m2m()
+            messages.success(request, f"Evaluation case “{case.title}” added.")
+            return redirect("dashboard:knowledge_evaluations")
+    elif request.method == "POST" and request.POST.get("action") == "run_evaluations":
+        run = agent_evaluations_service.run_knowledge_retrieval_evaluation(user=request.user)
+        if run.status == KnowledgeEvalRun.Status.COMPLETED:
+            messages.success(
+                request,
+                f"Evaluation finished: {run.passed_count} of {run.case_count} cases retrieved "
+                "all expected documents.",
+            )
+        else:
+            messages.error(request, f"Evaluation run failed: {run.error}")
+        return redirect("dashboard:knowledge_evaluations")
+
+    cases = list(
+        KnowledgeEvalCase.objects.filter(active=True)
+        .prefetch_related("expected_documents")
+        .order_by("title")
+    )
+    runs = list(KnowledgeEvalRun.objects.prefetch_related("results").order_by("-started_at")[:10])
+    return render(
+        request,
+        "dashboard/knowledge_evaluations.html",
+        {"form": form, "cases": cases, "runs": runs, "latest_run": runs[0] if runs else None},
+    )
+
+
+@login_required
+def agent_activity(request):
+    """Every model call the assistant made, with what it was shown, what it answered and what
+    people then did with the drafts that came out of it. Staff-only: the text includes CSP names
+    and figures. Reads autopilot.activity, the same module the API's metadata list uses."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Assistant activity is restricted to staff accounts.")
+    try:
+        days = int(request.GET.get("days", 30))
+    except ValueError:
+        days = 30
+    days = days if days in (7, 30, 90) else 30
+    purpose = request.GET.get("purpose", "")[:60]
+    outcome = request.GET.get("outcome", "")
+    if outcome not in {value for value, _ in AgentInteraction.Outcome.choices}:
+        outcome = ""
+    page, offset, page_size = _paginate(request, page_size=15)
+    log = agent_activity_service.call_log(
+        purpose=purpose, outcome=outcome, days=days, limit=page_size, offset=offset
+    )
+    return render(
+        request,
+        "dashboard/agent_activity.html",
+        {
+            "summary": agent_activity_service.summary(days),
+            "calls": log["rows"],
+            "edits": agent_activity_service.recent_edits(days),
+            "purposes": agent_activity_service.purposes(),
+            "purpose_filter": purpose,
+            "outcome_filter": outcome,
+            "outcome_choices": AgentInteraction.Outcome.choices,
+            "days": days,
+            "windows": (7, 30, 90),
+            "page": page,
+            "total": log["total"],
+            "total_pages": max(1, -(-log["total"] // page_size)),
+        },
+    )
+
+
+@login_required
+def learning_centre(request):
+    """Agent Learning Centre: how the shadow Avg Balance estimate has fared against the SBI values
+    that followed, in plain words. Staff-only like the other assistant pages. It reads the stored
+    learning records (learning.overview) and offers two actions: give feedback on an estimate and
+    move a piece of feedback along. Feedback is an opinion and never an observed balance."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("The Learning Centre is restricted to staff accounts.")
+    form_error = ""
+    if request.method == "POST":
+        action = request.POST.get("action")
+        try:
+            if action == "feedback":
+                prediction = get_object_or_404(LivePrediction, pk=request.POST.get("prediction_id"))
+                learning_feedback.submit(
+                    prediction,
+                    request.user.get_username(),
+                    request.POST.get("verdict", ""),
+                    request.POST.get("reason", ""),
+                    request.POST.get("note", ""),
+                )
+            elif action == "feedback_status":
+                item = get_object_or_404(PredictionFeedback, pk=request.POST.get("feedback_id"))
+                learning_feedback.set_status(
+                    item, request.user, request.POST.get("status", ""), request.POST.get("note", "")
+                )
+            else:
+                form_error = "That action is not available."
+        except learning_feedback.FeedbackError as exc:
+            form_error = str(exc)
+        if not form_error:
+            return redirect(request.path)
+    data = learning_overview_service.learning_overview()
+    return render(
+        request,
+        "dashboard/learning.html",
+        {
+            **data,
+            "form_error": form_error,
+            "reasons": PredictionFeedback.Reason.choices,
+            "verdicts": PredictionFeedback.Verdict.choices,
+            "statuses": [
+                (v, label) for v, label in PredictionFeedback.Status.choices if v != "OPEN"
+            ]
+            + [("OPEN", "Reopen")],
+        },
+    )
+
+
+@login_required
+def ai_operations(request):
+    """AI Operations — a dedicated read-only view over Nemotron's four
+    existing outputs (Insight, PriorityCall, AnomalyFlag, DraftMessage).
+    Consolidates what was previously scattered across Overview's AI
+    briefing panel and the Admin console; reads the exact same tables,
+    never a second computation of any of them. Staff-only, same reasoning
+    as Messaging: this is an operational surface over AI-generated content,
+    not read-only monitoring for everyone."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("AI Operations is restricted to staff accounts.")
+
+    agent_run_result = None
+    if request.method == "POST" and request.POST.get("action") == "run_agent":
+        agent_task = enqueue_agent_run("Manual run from AI Operations")
+        if agent_task is not None:
+            # No queue configured — ran synchronously, same as before.
+            agent_run_result = (
+                f"Task #{agent_task.pk}: {agent_task.get_status_display()} — "
+                f"{agent_task.final_status}"
+            )
+        else:
+            agent_run_result = (
+                "Queued — the agent-worker process will pick this run up shortly. "
+                "Refresh this page or check Agent Monitoring for progress."
+            )
+
+    month = services.current_month()
+    latest_insight = Insight.objects.filter(month=month).first()
+    priority_calls = list(
+        PriorityCall.objects.filter(month=month).select_related("csp").order_by("rank")[:15]
+    )
+    unreviewed_anomalies = list(
+        AnomalyFlag.objects.filter(reviewed_at__isnull=True)
+        .select_related("ingest_log")
+        .order_by("-generated_at")[:15]
+    )
+    recent_drafts = list(DraftMessage.objects.select_related("csp").order_by("-generated_at")[:10])
+
+    # "Last run" / "model" — the most recent generation across all four
+    # outputs; only Insight records model_used today (PriorityCall/
+    # AnomalyFlag/DraftMessage don't have that field), so that's the one
+    # source for "model information" — never fabricated for the others.
+    last_run_candidates = [
+        latest_insight.generated_at if latest_insight else None,
+        priority_calls[0].generated_at if priority_calls else None,
+        unreviewed_anomalies[0].generated_at if unreviewed_anomalies else None,
+        recent_drafts[0].generated_at if recent_drafts else None,
+    ]
+    last_run_at = max((t for t in last_run_candidates if t is not None), default=None)
+
+    # CSP Operations Agent (multi-agent) — real execution records only, see
+    # autopilot/agent.py (coordinator) and autopilot/agents.py (specialists).
+    latest_agent_task = AgentTask.objects.order_by("-created_at").first()
+    recent_agent_tasks = list(AgentTask.objects.order_by("-created_at")[:10])
+    pending_agent_actions = list(
+        AgentAction.objects.filter(status=AgentAction.Status.PENDING_APPROVAL)
+        .select_related("csp", "run")
+        .order_by("-created_at")[:15]
+    )
+    agent_timeline = _agent_timeline(latest_agent_task) if latest_agent_task else []
+    latest_action_agent_run = (
+        latest_agent_task.runs.filter(agent_name="action_agent").first()
+        if latest_agent_task
+        else None
+    )
+    guardrail_events = list(
+        AgentGuardrailEvent.objects.select_related("run", "interaction").order_by("-created_at")[
+            :20
+        ]
+    )
+    context_snapshot = latest_agent_task.context_snapshot if latest_agent_task else {}
+    context_memory_rows = []
+    memory_context = (
+        context_snapshot.get("memory", {}) if isinstance(context_snapshot, dict) else {}
+    )
+    for entry in memory_context.get("network", []):
+        context_memory_rows.append({**entry, "csp_code": "Network"})
+    for csp_code, entries in memory_context.get("by_csp", {}).items():
+        for entry in entries:
+            label = csp_code if entry.get("scope") == AgentMemory.Scope.CSP else "Network"
+            context_memory_rows.append({**entry, "csp_code": label})
+
+    return render(
+        request,
+        "dashboard/ai_operations.html",
+        {
+            "month": month,
+            "latest_insight": latest_insight,
+            "priority_calls": priority_calls,
+            "unreviewed_anomalies": unreviewed_anomalies,
+            "unreviewed_anomaly_total": AnomalyFlag.objects.filter(
+                reviewed_at__isnull=True
+            ).count(),
+            "recent_drafts": recent_drafts,
+            "draft_total": DraftMessage.objects.filter(status=DraftMessage.Status.DRAFT).count(),
+            "last_run_at": last_run_at,
+            "model_used": latest_insight.model_used if latest_insight else None,
+            "agent_run_result": agent_run_result,
+            "latest_agent_task": latest_agent_task,
+            "recent_agent_tasks": recent_agent_tasks,
+            "pending_agent_actions": pending_agent_actions,
+            "agent_timeline": agent_timeline,
+            "latest_action_agent_run": latest_action_agent_run,
+            "guardrail_events": guardrail_events,
+            "guardrail_blocked_count": sum(
+                item.decision == AgentGuardrailEvent.Decision.BLOCKED for item in guardrail_events
+            ),
+            "context_snapshot": context_snapshot,
+            "context_memory_rows": context_memory_rows,
+        },
+    )
+
+
+def _agent_timeline(task: AgentTask) -> list[dict]:
+    """Builds a chronological activity timeline from one AgentTask's real
+    child records (specialist runs + findings + verifications + actions +
+    start/finish) — every entry here is a real timestamped database row,
+    never a fabricated narrative."""
+    events: list[tuple[dt.datetime, str]] = [
+        (task.created_at, f"Coordinator started: {task.description}")
+    ]
+    for run in task.runs.select_related().order_by("started_at"):
+        events.append((run.started_at, f"{run.agent_name} started"))
+        if run.finished_at:
+            events.append(
+                (
+                    run.finished_at,
+                    f"{run.agent_name} {run.get_status_display()}: {run.final_status}",
+                )
+            )
+    for finding in task.findings.select_related("csp").order_by("created_at"):
+        events.append(
+            (
+                finding.created_at,
+                f"{finding.source_agent} created finding: {finding.finding_type} "
+                f"for {finding.csp_id or 'network'}",
+            )
+        )
+    verifications = AgentVerification.objects.filter(finding__task=task).order_by("verified_at")
+    for verification in verifications:
+        events.append(
+            (
+                verification.verified_at,
+                f"Verification Agent: {verification.get_result_display()} "
+                f"({verification.finding.csp_id})",
+            )
+        )
+    for action in AgentAction.objects.filter(run__task_fk=task).order_by("created_at"):
+        events.append(
+            (
+                action.created_at,
+                f"Action Agent: {action.get_action_type_display()} for {action.csp_id}",
+            )
+        )
+    if task.finished_at:
+        events.append((task.finished_at, f"Task {task.get_status_display()}: {task.final_status}"))
+    events.sort(key=lambda e: e[0])
+    return [{"time": t, "text": text} for t, text in events]
+
+
+@login_required
+def agent_monitoring(request):
+    """Agent Monitoring — health/activity/performance/failures for the CSP
+    Operations Agent, built entirely from autopilot.monitoring's real
+    aggregates over AgentRun/AgentAction/AgentToolCall. A first-class page,
+    not a section bolted onto AI Operations: AI Operations shows what the
+    agent produced, this page shows whether the agent itself is working.
+    Staff-only, same reasoning as AI Operations/Messaging."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Agent Monitoring is restricted to staff accounts.")
+
+    kpis = agent_monitoring_service.get_agent_kpis()
+    heatmap = agent_monitoring_service.get_agent_heatmap(days=14)
+    tool_usage = agent_monitoring_service.get_tool_usage()
+    failed_runs = agent_monitoring_service.get_failed_runs()
+    approval_metrics = agent_monitoring_service.get_approval_metrics()
+
+    return render(
+        request,
+        "dashboard/agent_monitoring.html",
+        {
+            "kpis": kpis,
+            "heatmap": heatmap,
+            "tool_usage": tool_usage,
+            "failed_runs": failed_runs,
+            "approval_metrics": approval_metrics,
+        },
+    )
+
+
+@login_required
+def agent_tools(request):
+    """Staff catalog of registered agent tools, permissions, effects, and usage."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Agent tools are restricted to staff accounts.")
+    since = timezone.now() - dt.timedelta(days=30)
+    usage = {
+        row["tool_name"]: row
+        for row in AgentToolCall.objects.filter(called_at__gte=since)
+        .values("tool_name")
+        .annotate(
+            calls=Count("id"),
+            failures=Count("id", filter=Q(success=False)),
+        )
+    }
+    tools = []
+    for definition in agent_tool_catalog.tool_catalog():
+        counts = usage.get(definition["name"], {})
+        tools.append(
+            {
+                **definition,
+                "label": definition["name"].replace("_", " ").title(),
+                "calls_30d": counts.get("calls", 0),
+                "failures_30d": counts.get("failures", 0),
+            }
+        )
+    return render(request, "dashboard/agent_tools.html", {"tools": tools, "days": 30})
+
+
+@login_required
+def agent_governance(request):
+    """Operating-policy register and oversight queue for the AI harness."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("AI governance is restricted to staff accounts.")
+
+    edit_id = request.GET.get("edit")
+    edit_record = None
+    if edit_id:
+        edit_record = get_object_or_404(AgentGovernanceRecord, pk=edit_id)
+        if edit_record.status != AgentGovernanceRecord.Status.DRAFT:
+            return HttpResponseForbidden("Approved governance is immutable; create a new version.")
+    form = AgentGovernanceForm(instance=edit_record)
+    if request.method == "POST":
+        action = request.POST.get("action")
+        if action in {"add_record", "save_record"}:
+            editing = None
+            if action == "save_record":
+                editing = get_object_or_404(
+                    AgentGovernanceRecord,
+                    pk=request.POST.get("record_id"),
+                    status=AgentGovernanceRecord.Status.DRAFT,
+                )
+                edit_record = editing
+            form = AgentGovernanceForm(request.POST, instance=editing)
+            if form.is_valid():
+                record = form.save(commit=False)
+                if not editing:
+                    record.created_by = request.user
+                record.save()
+                messages.success(
+                    request,
+                    f"Governance entry “{record.name}” saved as a draft for superuser review.",
+                )
+                return redirect("dashboard:agent_governance")
+        elif action in {"approve_record", "retire_record"}:
+            if not request.user.is_superuser:
+                messages.error(
+                    request, "Only a superuser can approve or retire governance records."
+                )
+            else:
+                record = get_object_or_404(AgentGovernanceRecord, pk=request.POST.get("record_id"))
+                if (
+                    action == "approve_record"
+                    and record.status == AgentGovernanceRecord.Status.DRAFT
+                ):
+                    if record.review_due < timezone.localdate():
+                        messages.error(request, "Set a future review date before approval.")
+                    else:
+                        record.status = AgentGovernanceRecord.Status.APPROVED
+                        record.approved_by = request.user
+                        record.approved_at = timezone.now()
+                        record.save()
+                        messages.success(request, f"Governance entry “{record.name}” approved.")
+                elif (
+                    action == "retire_record"
+                    and record.status == AgentGovernanceRecord.Status.APPROVED
+                ):
+                    record.status = AgentGovernanceRecord.Status.RETIRED
+                    record.retired_by = request.user
+                    record.retired_at = timezone.now()
+                    record.save()
+                    messages.success(request, f"Governance entry “{record.name}” retired.")
+                else:
+                    messages.error(request, "That governance status transition is not allowed.")
+            return redirect("dashboard:agent_governance")
+
+    today = timezone.localdate()
+    since = timezone.now() - dt.timedelta(days=30)
+    records = list(
+        AgentGovernanceRecord.objects.select_related("created_by", "approved_by", "retired_by")
+    )
+    overdue_records = [
+        record
+        for record in records
+        if record.status == AgentGovernanceRecord.Status.APPROVED and record.review_due <= today
+    ]
+    return render(
+        request,
+        "dashboard/agent_governance.html",
+        {
+            "form": form,
+            "edit_record": edit_record,
+            "records": records,
+            "overdue_records": overdue_records,
+            "pending_memory": AgentMemory.objects.filter(status=AgentMemory.Status.DRAFT)
+            .select_related("created_by")
+            .order_by("created_at")[:10],
+            "pending_memory_count": AgentMemory.objects.filter(
+                status=AgentMemory.Status.DRAFT
+            ).count(),
+            "pending_knowledge": KnowledgeDocument.objects.filter(
+                status=KnowledgeDocument.Status.DRAFT
+            )
+            .select_related("created_by")
+            .order_by("created_at")[:10],
+            "pending_knowledge_count": KnowledgeDocument.objects.filter(
+                status=KnowledgeDocument.Status.DRAFT
+            ).count(),
+            "pending_messages": DraftMessage.objects.filter(status=DraftMessage.Status.DRAFT)
+            .select_related("csp")
+            .order_by("-generated_at")[:10],
+            "pending_message_count": DraftMessage.objects.filter(
+                status=DraftMessage.Status.DRAFT
+            ).count(),
+            "blocked_guardrails_30d": AgentGuardrailEvent.objects.filter(
+                decision=AgentGuardrailEvent.Decision.BLOCKED, created_at__gte=since
+            ).count(),
+            "failed_tool_calls_30d": AgentToolCall.objects.filter(
+                success=False, called_at__gte=since
+            ).count(),
+            "is_superuser": request.user.is_superuser,
+        },
+    )
+
+
+@login_required
+def agent_harness(request):
+    """Staff overview tying together the controls and context used by agents."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("The agent harness is restricted to staff accounts.")
+
+    since = timezone.now() - dt.timedelta(days=30)
+    latest_task = AgentTask.objects.first()
+    latest_eval = KnowledgeEvalRun.objects.first()
+    modules = [
+        {
+            "title": "Saved notes",
+            "description": "Useful notes staff have approved for the assistant to consider.",
+            "url": "dashboard:agent_memory",
+            "count": AgentMemory.objects.filter(status=AgentMemory.Status.ACTIVE).count(),
+            "unit": "approved notes",
+        },
+        {
+            "title": "Reference documents",
+            "description": "Approved documents the assistant can search when answering a question.",
+            "url": "dashboard:knowledge_base",
+            "count": KnowledgeDocument.objects.filter(
+                status=KnowledgeDocument.Status.ACTIVE
+            ).count(),
+            "unit": "approved documents",
+        },
+        {
+            "title": "Information used",
+            "description": (
+                "A saved record of the CSP information and notes used for each investigation."
+            ),
+            "url": "dashboard:ai_operations",
+            "count": AgentTask.objects.exclude(context_snapshot={}).count(),
+            "unit": "saved records",
+        },
+        {
+            "title": "Search checks",
+            "description": "Checks that confirm the assistant finds the documents staff expect.",
+            "url": "dashboard:knowledge_evaluations",
+            "count": KnowledgeEvalCase.objects.count(),
+            "unit": "checks set up",
+        },
+        {
+            "title": "Safety checks",
+            "description": (
+                "Automatic checks that screen message suggestions before a person reviews them."
+            ),
+            "url": "dashboard:ai_operations",
+            "count": AgentGuardrailEvent.objects.filter(created_at__gte=since).count(),
+            "unit": "checks in the last 30 days",
+        },
+        {
+            "title": "Available actions",
+            "description": "What the assistant can look up or prepare for a person to review.",
+            "url": "dashboard:agent_tools",
+            "count": AgentToolCall.objects.filter(called_at__gte=since).count(),
+            "unit": "uses in the last 30 days",
+        },
+        {
+            "title": "AI rules and approvals",
+            "description": "The rules, owners and approval steps that guide the assistant.",
+            "url": "dashboard:agent_governance",
+            "count": AgentGovernanceRecord.objects.filter(
+                status=AgentGovernanceRecord.Status.APPROVED
+            ).count(),
+            "unit": "approved rule sets",
+        },
+    ]
+    return render(
+        request,
+        "dashboard/agent_harness.html",
+        {"modules": modules, "latest_task": latest_task, "latest_eval": latest_eval},
+    )
+
+
+@login_required
+def risk(request):
+    """Risk — network-wide at-risk CSPs (Phase 11 productization). Reuses
+    comparison.bulk_compare_csps()/at_risk_csps(), the exact same canonical
+    check the API's /comparisons/at-risk endpoint and the multi-agent Risk
+    Agent both use — never a second "is this CSP at risk" computation."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Risk is restricted to staff accounts.")
+
+    mode = request.GET.get("mode", "overall")
+    if mode not in ("overall", "onus"):
+        mode = "overall"
+    today = timezone.localdate()
+    yesterday = comparison.resolve_comparison_date(today)
+    comparisons = comparison.bulk_compare_csps(today, yesterday, mode=mode)
+    comparison_by_code = {c.csp_code: c for c in comparisons}
+    flags = comparison.at_risk_csps(comparisons)
+
+    rows = [
+        {
+            "csp_code": f.csp_code,
+            "csp_name": f.csp_name,
+            "reasons": f.reasons,
+            "comparison": _comparison_row(comparison_by_code[f.csp_code])
+            if f.csp_code in comparison_by_code
+            else None,
+        }
+        for f in flags
+    ]
+    return render(
+        request,
+        "dashboard/risk.html",
+        {"mode": mode, "rows": rows, "total_flagged": len(rows), "total_csps": len(comparisons)},
+    )
+
+
+@login_required
+def agent_findings(request):
+    """Agent Findings — every structured claim a specialist agent has
+    handed off, with its verification outcome (Phase 11 productization).
+    Read-only: findings are never editable here, only inspectable — the
+    same AgentFinding rows Agent Monitoring's timeline already draws from."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Agent Findings is restricted to staff accounts.")
+
+    status_filter = request.GET.get("status", "")
+    qs = AgentFinding.objects.select_related("csp", "task").order_by("-created_at")
+    if status_filter:
+        qs = qs.filter(verification_status=status_filter)
+    page, offset, page_size = _paginate(request)
+    total = qs.count()
+    findings = list(qs[offset : offset + page_size])
+
+    return render(
+        request,
+        "dashboard/agent_findings.html",
+        {
+            "findings": findings,
+            "status_filter": status_filter,
+            "status_choices": AgentFinding.VerificationStatus.choices,
+            "page": page,
+            "total_pages": max(1, -(-total // page_size)),
+            "total": total,
+        },
+    )
+
+
+@login_required
+def verification(request):
+    """Verification — the Verification Agent's independent re-checks of
+    every finding (Phase 11 productization). This is what makes a finding
+    trustworthy: it was re-derived from the same canonical service call,
+    not just asserted by the agent that first produced it."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Verification is restricted to staff accounts.")
+
+    result_filter = request.GET.get("result", "")
+    qs = AgentVerification.objects.select_related("finding__csp", "finding__task").order_by(
+        "-verified_at"
+    )
+    if result_filter:
+        qs = qs.filter(result=result_filter)
+    page, offset, page_size = _paginate(request)
+    total = qs.count()
+    verifications = list(qs[offset : offset + page_size])
+
+    return render(
+        request,
+        "dashboard/verification.html",
+        {
+            "verifications": verifications,
+            "result_filter": result_filter,
+            "result_choices": AgentVerification.Result.choices,
+            "page": page,
+            "total_pages": max(1, -(-total // page_size)),
+            "total": total,
+        },
+    )
+
+
+@login_required
+def actions(request):
+    """Actions — every AgentAction an agent has proposed/executed (Phase 11
+    productization). Read-only inspection; the one existing, real approval
+    control (DraftMessage approve/reject) still lives only on Messaging —
+    this page never adds a second, competing approval path."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Actions is restricted to staff accounts.")
+
+    status_filter = request.GET.get("status", "")
+    qs = AgentAction.objects.select_related("csp", "run", "finding", "draft_message").order_by(
+        "-created_at"
+    )
+    if status_filter:
+        qs = qs.filter(status=status_filter)
+    page, offset, page_size = _paginate(request)
+    total = qs.count()
+    action_rows = list(qs[offset : offset + page_size])
+
+    return render(
+        request,
+        "dashboard/actions.html",
+        {
+            "action_rows": action_rows,
+            "status_filter": status_filter,
+            "status_choices": AgentAction.Status.choices,
+            "page": page,
+            "total_pages": max(1, -(-total // page_size)),
+            "total": total,
+        },
+    )
+
+
+@login_required
+def approvals(request):
+    """Approvals — one consolidated queue of everything awaiting human
+    sign-off (2026-10-06 IA split, was: a link into Messaging). The ONLY
+    real approve/reject control in the system is DraftMessage's — reused
+    verbatim (same autopilot.services calls Messaging itself uses, so the
+    two surfaces can never enforce different rules). Other pending
+    AgentActions (review_flag/escalation/followup_task/investigation) are
+    shown read-only: no approve/reject mechanism exists for them anywhere
+    in this codebase, and this page does not invent one — that would be a
+    new, unreviewed capability, not a UI consolidation."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Approvals is restricted to staff accounts.")
+
+    if request.method == "POST":
+        message = get_object_or_404(DraftMessage, pk=request.POST.get("message_id"))
+        action = request.POST.get("action")
+        if action == "approve":
+            approve_draft_message(message, request.user)
+        elif action == "reject":
+            reject_draft_message(message, request.user)
+        return redirect(request.get_full_path())
+
+    pending_drafts = list(
+        DraftMessage.objects.filter(status=DraftMessage.Status.DRAFT)
+        .select_related("csp")
+        .order_by("-generated_at")
+    )
+    other_pending_actions = list(
+        AgentAction.objects.filter(status=AgentAction.Status.PENDING_APPROVAL)
+        .exclude(action_type=AgentAction.ActionType.MESSAGE_DRAFT)
+        .select_related("csp", "run")
+        .order_by("-created_at")
+    )
+    return render(
+        request,
+        "dashboard/approvals.html",
+        {
+            "pending_drafts": pending_drafts,
+            "other_pending_actions": other_pending_actions,
+        },
+    )
+
+
+@login_required
+def ai_recommendations(request):
+    """AI Recommendations — Nemotron's narrative outputs on their own page
+    (2026-10-06 IA split from the broader AI Operations landing, which
+    still shows the same data alongside the multi-agent task view — kept
+    there too, per "don't remove functionality without evidence"). Every
+    row here is real: Insight/PriorityCall/DraftMessage, never re-derived."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("AI Recommendations is restricted to staff accounts.")
+
+    month = services.current_month()
+    latest_insight = Insight.objects.filter(month=month).first()
+    priority_calls = list(
+        PriorityCall.objects.filter(month=month).select_related("csp").order_by("rank")[:20]
+    )
+    recent_drafts = list(DraftMessage.objects.select_related("csp").order_by("-generated_at")[:20])
+    return render(
+        request,
+        "dashboard/ai_recommendations.html",
+        {
+            "month": month,
+            "latest_insight": latest_insight,
+            "priority_calls": priority_calls,
+            "recent_drafts": recent_drafts,
+        },
+    )
+
+
+@login_required
+def audit(request):
+    """Audit — the real ingestion audit trail as its own page (2026-10-06
+    IA split, was: a link into the Django admin). Straight read of
+    IngestLog, the exact table every ingestion command already writes to;
+    agent-side audit trails (findings/actions/verification) have their own
+    dedicated pages, linked below rather than duplicated here."""
+    if not request.user.is_staff:
+        return HttpResponseForbidden("Audit is restricted to staff accounts.")
+
+    source_filter = request.GET.get("source", "")
+    status_filter = request.GET.get("status", "")
+    qs = IngestLog.objects.order_by("-started_at")
+    if source_filter:
+        qs = qs.filter(source=source_filter)
+    if status_filter:
+        qs = qs.filter(status=status_filter)
+    page, offset, page_size = _paginate(request)
+    total = qs.count()
+    rows = list(qs[offset : offset + page_size])
+
+    return render(
+        request,
+        "dashboard/audit.html",
+        {
+            "rows": rows,
+            "source_filter": source_filter,
+            "status_filter": status_filter,
+            "status_choices": IngestLog.Status.choices,
+            "sources": list(
+                IngestLog.objects.values_list("source", flat=True).distinct().order_by("source")
+            ),
+            "page": page,
+            "total_pages": max(1, -(-total // page_size)),
+            "total": total,
+        },
+    )
+
+
+def _csp_row(ms: MonthlySummary, growth_by_csp: dict[str, dict] | None = None) -> dict:
+    csp = ms.csp
+    accounts = csp.account_count or 0
+    per_account_gap: decimal.Decimal | None
+    if ms.slab == MonthlySummary.Slab.NIL:
+        per_account_gap = ms.gap_to_min
+    else:
+        per_account_gap = ms.gap_to_next_slab
+    amount_to_deposit = (
+        float(per_account_gap) * accounts if per_account_gap is not None and accounts else None
+    )
+    growth = (growth_by_csp or {}).get(csp.csp_code)
+    return {
+        "csp_code": csp.csp_code,
+        "name": csp.name,
+        "mobile": csp.mobile,
+        "account_count": accounts,
+        "mtd_mab": _decimal_to_float(ms.mtd_mab),
+        "slab": ms.slab,
+        "incentive_rate_pa": _decimal_to_float(ms.incentive_rate_pa),
+        "gap_to_min": _decimal_to_float(ms.gap_to_min),
+        "gap_to_next_slab": _decimal_to_float(ms.gap_to_next_slab),
+        "amount_to_deposit": amount_to_deposit,
+        "projected_mab": _decimal_to_float(ms.projected_mab),
+        "trend_flag": ms.trend_flag,
+        "trend_7d_pct": _decimal_to_float(ms.trend_7d_pct),
+        "mom_change_pct": _decimal_to_float(ms.mom_change_pct),
+        "is_eligible": ms.is_eligible,
+        "net_new_accounts": growth["net_new"] if growth else None,
+    }
+
+
+def _comparison_row(c: comparison.CspComparison) -> dict:
+    """Flattens a CspComparison (csp/comparison.py's own dataclass) into the
+    flat dict the CSP Daily Comparison table/JS need — field extraction
+    only, no computation: every value here was already computed by the
+    comparison engine, never re-derived in the view or in JS."""
+    return {
+        "csp_code": c.csp_code,
+        "csp_name": c.csp_name,
+        "current_value": _decimal_to_float(c.balance.current_value),
+        "previous_value": _decimal_to_float(c.balance.previous_value),
+        "abs_change": _decimal_to_float(c.balance.abs_change),
+        "pct_change": _decimal_to_float(c.balance.pct_change),
+        "trend": c.balance.trend,
+        "movement": c.balance.movement,
+        "current_slab": c.current_slab,
+        "previous_slab": c.previous_slab,
+        "slab_moved": c.slab_movement.moved,
+        "slab_upgraded": c.slab_movement.upgraded,
+        "slab_downgraded": c.slab_movement.downgraded,
+        "mtd_avg_so_far": _decimal_to_float(c.mtd_avg_so_far),
+        "gap_to_min": _decimal_to_float(c.gap_to_min),
+        "gap_to_next_slab": _decimal_to_float(c.gap_to_next_slab),
+        "txn_count_current": _decimal_to_float(c.txn_count.current_value),
+        "txn_amount_current": _decimal_to_float(c.txn_amount.current_value),
+        "current_data_status": c.current_data_status,
+        "comparison_data_status": c.comparison_data_status,
+    }
+
+
+@login_required
+def csp_comparisons(request):
+    """The CSP Daily Comparison tab — csp/comparison.py's bulk_compare_csps()
+    is the ONLY place these numbers are computed; this view only resolves
+    query params into a (mode, current_date, comparison_date) triple (via
+    comparison.resolve_comparison_date(), the same function the API uses)
+    and flattens the result for the template/client-side table."""
+    mode = request.GET.get("mode", "overall")
+    if mode not in ("overall", "onus"):
+        mode = "overall"
+
+    current_date = _parse_date(request.GET.get("current_date")) or timezone.localdate()
+
+    comparison_type = request.GET.get("comparison_type", comparison.COMPARISON_TYPE_YESTERDAY)
+    if comparison_type not in (
+        comparison.COMPARISON_TYPE_YESTERDAY,
+        comparison.COMPARISON_TYPE_SAME_DATE_PREVIOUS_MONTH,
+        comparison.COMPARISON_TYPE_CUSTOM,
+    ):
+        comparison_type = comparison.COMPARISON_TYPE_YESTERDAY
+
+    explicit_comparison_date = None
+    if comparison_type == comparison.COMPARISON_TYPE_CUSTOM:
+        explicit_comparison_date = _parse_date(request.GET.get("comparison_date"))
+
+    resolved_comparison_date = comparison.resolve_comparison_date(
+        current_date,
+        comparison_type=comparison_type,
+        explicit_comparison_date=explicit_comparison_date,
+    )
+
+    comparisons = comparison.bulk_compare_csps(current_date, resolved_comparison_date, mode=mode)
+
+    trend_counts = {"GROWTH": 0, "DECLINE": 0, "NO_CHANGE": 0, "NO_DATA": 0}
+    for c in comparisons:
+        trend_counts[c.balance.trend] = trend_counts.get(c.balance.trend, 0) + 1
+
+    # Summary KPIs — aggregating an already-computed comparison set, same
+    # pattern home()/balance_intelligence() already use (never a second
+    # comparison computation).
+    pct_changes = [c.balance.pct_change for c in comparisons if c.balance.pct_change is not None]
+    abs_changes = [c.balance.abs_change for c in comparisons if c.balance.abs_change is not None]
+    avg_network_change_pct = (
+        (sum(pct_changes, decimal.Decimal("0")) / len(pct_changes)).quantize(
+            decimal.Decimal("0.01")
+        )
+        if pct_changes
+        else None
+    )
+    total_balance_change = sum(abs_changes, decimal.Decimal("0")) if abs_changes else None
+    largest_decline = min(abs_changes, default=None) if abs_changes else None
+
+    top_growth = comparison.top_movers(comparisons, by="pct", direction="growth", limit=8)
+    top_decline = comparison.top_movers(comparisons, by="pct", direction="decline", limit=8)
+    at_risk_flags = comparison.at_risk_csps(comparisons)
+
+    rows_all = [_comparison_row(c) for c in comparisons]
+    q = request.GET.get("q", "").strip()[:64]
+    trend_filter = request.GET.get("trend", "")
+    sort = request.GET.get("sort", "change")
+    shown = rows_all
+    if q:
+        needle = q.lower()
+        shown = [
+            r
+            for r in shown
+            if needle in r["csp_code"].lower() or needle in (r["csp_name"] or "").lower()
+        ]
+    if trend_filter in trend_counts:
+        shown = [r for r in shown if r["trend"] == trend_filter]
+    if sort == "name":
+        shown.sort(key=lambda r: (r["csp_name"] or "").lower())
+    else:  # biggest change first, rows with no comparison last
+        shown.sort(key=lambda r: (r["pct_change"] is None, -abs(r["pct_change"] or 0)))
+    page, offset, page_size = _paginate(request, page_size=25)
+
+    return render(
+        request,
+        "dashboard/csp_comparisons.html",
+        {
+            "q": q,
+            "trend_filter": trend_filter,
+            "sort": sort,
+            "rows_shown": shown[offset : offset + page_size],
+            "total": len(shown),
+            "page": page,
+            "total_pages": max(1, -(-len(shown) // page_size)),
+            "qs_prev": querystring(request, page=page - 1),
+            "qs_next": querystring(request, page=page + 1),
+            "mode": mode,
+            "current_date": current_date.isoformat(),
+            "comparison_type": comparison_type,
+            "comparison_date": (
+                resolved_comparison_date.isoformat() if resolved_comparison_date else ""
+            ),
+            "custom_comparison_date": request.GET.get("comparison_date", ""),
+            "rows": [_comparison_row(c) for c in comparisons],
+            "trend_counts": trend_counts,
+            "total_csps": len(comparisons),
+            "avg_network_change_pct": avg_network_change_pct,
+            "total_balance_change": _decimal_to_float(total_balance_change),
+            "largest_decline": _decimal_to_float(largest_decline),
+            "top_growth": [_comparison_row(c) for c in top_growth],
+            "top_decline": [_comparison_row(c) for c in top_decline],
+            "at_risk_flags": [
+                {"csp_code": f.csp_code, "csp_name": f.csp_name, "reasons": f.reasons}
+                for f in at_risk_flags
+            ],
+        },
+    )
+
+
+@login_required
+def balance_intelligence(request):
+    """Deep balance analytics — same comparison engine as the Daily
+    Comparison tab (csp.comparison.bulk_compare_csps/summarize_by_slab/
+    top_movers), same network trend service as Overview
+    (services.get_network_balance_trend), just sliced differently: by
+    window (7/30/60D) and grouped by slab/movement rather than listed
+    per-CSP. No new business logic — this view only aggregates what the
+    domain layer already computed, the same pattern home() already uses."""
+    mode = request.GET.get("mode", "overall")
+    if mode not in ("overall", "onus"):
+        mode = "overall"
+
+    try:
+        window_days = int(request.GET.get("window", "30"))
+    except ValueError:
+        window_days = 30
+    if window_days not in (7, 30, 60):
+        window_days = 30
+
+    month = services.current_month()
+    today = timezone.localdate()
+    yesterday = comparison.resolve_comparison_date(today)
+    daily_comparisons = comparison.bulk_compare_csps(today, yesterday, mode=mode)
+
+    slab_summaries = comparison.summarize_by_slab(daily_comparisons)
+
+    movement_counts = dict.fromkeys(
+        [
+            comparison.MovementBucket.STRONG_GROWTH,
+            comparison.MovementBucket.MODERATE_GROWTH,
+            comparison.MovementBucket.STABLE,
+            comparison.MovementBucket.MODERATE_DECLINE,
+            comparison.MovementBucket.SHARP_DECLINE,
+            comparison.MovementBucket.NO_DATA,
+        ],
+        0,
+    )
+    for c in daily_comparisons:
+        movement_counts[c.balance.movement] = movement_counts.get(c.balance.movement, 0) + 1
+
+    slab_upgrades = sum(1 for c in daily_comparisons if c.slab_movement.upgraded)
+    slab_downgrades = sum(1 for c in daily_comparisons if c.slab_movement.downgraded)
+
+    near_next_slab_threshold = decimal.Decimal("500")
+    near_next_slab = sorted(
+        (
+            c
+            for c in daily_comparisons
+            if c.gap_to_next_slab is not None and 0 < c.gap_to_next_slab <= near_next_slab_threshold
+        ),
+        key=lambda c: c.gap_to_next_slab or decimal.Decimal("0"),
+    )[:15]
+    below_minimum = [c for c in daily_comparisons if c.current_slab == "NIL"][:15]
+
+    largest_increases = comparison.top_movers(
+        daily_comparisons, by="abs", direction="growth", limit=10
+    )
+    largest_decreases = comparison.top_movers(
+        daily_comparisons, by="abs", direction="decline", limit=10
+    )
+
+    # Month-over-month — aggregates MonthlySummary's own already-computed
+    # mom_change_pct (dbt mart output), never recomputed here.
+    summaries, _ = services.list_monthly_summaries(month=month, limit=100000)
+    mom_values = [s.mom_change_pct for s in summaries if s.mom_change_pct is not None]
+    avg_mom_pct = (
+        (sum(mom_values, decimal.Decimal("0")) / len(mom_values)).quantize(decimal.Decimal("0.01"))
+        if mom_values
+        else None
+    )
+
+    network_balance_series = [
+        {"date": str(r["date"]), "value": r["avg_balance"]}
+        for r in cache_aside(
+            f"network_balance_trend:{window_days}",
+            ttl=settings.DASHBOARD_CACHE_TTL,
+            fn=lambda: services.get_network_balance_trend(days=window_days),
+        )
+    ]
+    overview = cache_aside(
+        f"overview:{month}",
+        ttl=settings.DASHBOARD_CACHE_TTL,
+        fn=lambda: services.get_overview(month),
+    )
+
+    return render(
+        request,
+        "dashboard/balance_intelligence.html",
+        {
+            "mode": mode,
+            "window_days": window_days,
+            "window_hint": f"trailing {window_days} days",
+            "mode_hint": f"today, {mode}",
+            "near_slab_hint": f"within Rs.{near_next_slab_threshold} of the next slab",
+            "overview": overview,
+            "network_balance_series": network_balance_series,
+            "daily_trend_counts": {
+                trend: sum(1 for c in daily_comparisons if c.balance.trend == trend)
+                for trend in ("GROWTH", "DECLINE", "NO_CHANGE", "NO_DATA")
+            },
+            "movement_counts": movement_counts,
+            "slab_summaries": slab_summaries,
+            "slab_upgrades": slab_upgrades,
+            "slab_downgrades": slab_downgrades,
+            "avg_mom_pct": avg_mom_pct,
+            "charts": {
+                "network": chart_spec(
+                    f"Network average balance per account, {window_days} days",
+                    "inr",
+                    [
+                        {
+                            "name": "SBI-reported average (all CSPs)",
+                            "color": "s1",
+                            "step": True,
+                            "points": chart_points(network_balance_series),
+                        }
+                    ],
+                    empty="No readings in this window.",
+                )
+            },
+            "near_next_slab": [_comparison_row(c) for c in near_next_slab],
+            "near_next_slab_threshold": near_next_slab_threshold,
+            "below_minimum": [_comparison_row(c) for c in below_minimum],
+            "largest_increases": [_comparison_row(c) for c in largest_increases],
+            "largest_decreases": [_comparison_row(c) for c in largest_decreases],
+        },
+    )
+
+
+@login_required
+def csp_detail(request, csp_code: str):
+    try:
+        csp = Csp.objects.get(pk=csp_code)
+    except Csp.DoesNotExist as exc:
+        raise Http404(f"No CSP with code {csp_code}") from exc
+
+    month = request.GET.get("month") or services.current_month()
+    mode = request.GET.get("mode", "overall")
+    if mode not in ("overall", "onus"):
+        mode = "overall"
+    summary = services.get_monthly_summary(csp_code, month)
+    current_balance = services.get_current_balance(csp)
+    recent_txns, txn_total = services.list_transactions(csp, limit=15)
+
+    # Daily comparison + trend intelligence — same csp.comparison engine the
+    # Daily Comparison tab and the API use, scoped to just this one CSP
+    # (today vs yesterday is the fixed, always-useful default here; the
+    # dashboard tab is where a different date pair can be chosen). `mode`
+    # is a query param so the same ONUS/Overall toggle used everywhere
+    # else works here too — always visible, never silently assumed.
+    today = timezone.localdate()
+    yesterday = comparison.resolve_comparison_date(today)
+    daily_comparison = comparison.compare_csp_metrics(csp_code, today, yesterday, mode=mode)
+    trend_intel = comparison.get_trend_intelligence(csp_code, today)
+    slab_history = comparison.get_csp_slab_history(csp_code, days=60)
+
+    row = _csp_row(summary) if summary else None
+    from . import pages  # local import: pages imports helpers from this module
+
+    extras = pages.csp_detail_extras(csp)
+    extras["charts"]["mtd"] = chart_spec(
+        "Production month-to-date average (Calling Sheet based)",
+        "inr",
+        [
+            {
+                "name": "Month-to-date average so far",
+                "color": "s1",
+                "points": [
+                    [s_.business_date.isoformat(), float(s_.mtd_avg_so_far)] for s_ in slab_history
+                ],
+            }
+        ],
+        empty="No daily snapshots in the last 60 days.",
+    )
+
+    # this CSP's own assistant findings/actions: a straight filtered read of existing models
+    agent_findings_for_csp = list(AgentFinding.objects.filter(csp=csp).order_by("-created_at")[:10])
+    agent_actions_for_csp = list(
+        AgentAction.objects.filter(csp=csp)
+        .select_related("finding", "run")
+        .order_by("-created_at")[:10]
+    )
+
+    return render(
+        request,
+        "dashboard/csp_detail.html",
+        {
+            "csp": csp,
+            "row": row,
+            "summary": summary,
+            "current_balance": current_balance,
+            "recent_txns": recent_txns,
+            "txn_total": txn_total,
+            "month": month,
+            "mode": mode,
+            "daily_comparison": daily_comparison,
+            "csp_day_compare": _csp_day_compare(csp_code),
+            "trend_intel": trend_intel,
+            "x": explain.explain_estimate(csp_code),
+            "outlook": outlook.csp_outlook_map().get(csp_code),
+            "sbi": sbi_comparison.sbi_comparison(
+                only_count_changed=False, search=csp_code, limit=12
+            ),
+            "review_flags": _csp_flags(csp_code),
+            "growth": _csp_growth_row(csp_code),
+            "agent_findings_for_csp": agent_findings_for_csp,
+            "agent_actions_for_csp": agent_actions_for_csp,
+            **extras,
+        },
+    )
+
+
+def _csp_growth_row(csp_code: str) -> dict | None:
+    frm, to = bankflow_intelligence.resolve_range(30)
+    rows, _t, _m = bankflow_intelligence.csp_growth(frm, to, search=csp_code, limit=5)
+    return next((r for r in rows if r["csp_code"] == csp_code), None)
+
+
+def _csp_flags(csp_code: str) -> list[dict]:
+    frm, to = bankflow_intelligence.resolve_range(30)
+    rows, _t, _m = bankflow_intelligence.csp_growth(frm, to, search=csp_code, limit=5)
+    for r in rows:
+        if r["csp_code"] == csp_code:
+            return [
+                plain.friendly_exception({**f, "csp_code": csp_code, "name": r["name"]})
+                for f in r["flags"]
+            ]
+    return []
+
+
+@login_required
+def transactions(request):
+    """Transaction Intelligence + ingestion monitoring — every
+    number here reads real ledger/audit tables (Transaction, IngestLog)
+    via csp.services, never a second transaction-counting engine. The
+    transaction table itself is server-paginated (never all rows loaded
+    client-side — a real month's ledger is ~300k rows).
+
+    "Today" is the present IST day and "yesterday" the day before, always. This ledger
+    arrives as a batch file, so today's figures can be missing for part of the day: the cards
+    then show a dash ("no data yet"), never an older day passed off as today, and the page says
+    which day the newest data on file belongs to."""
+    today = timezone.localdate()
+    previous_date = today - dt.timedelta(days=1)
+    bounds = services.get_daily_activity_date_bounds()
+    latest_data_date = bounds[1] if bounds else None
+
+    activity_by_date = {
+        r["activity_date"]: r
+        for r in services.get_network_daily_trend(date_from=previous_date, date_to=today)
+    }
+    today_activity = activity_by_date.get(today)
+    yesterday_activity = activity_by_date.get(previous_date)
+
+    def _metric(row, key):
+        return row[key] if row else None
+
+    active_csps_today = services.get_active_transaction_csp_count(today)
+    type_distribution = services.get_transaction_type_distribution(
+        date_from=previous_date, date_to=today
+    )
+
+    activity_series_30d = services.get_network_daily_trend(
+        date_from=today - dt.timedelta(days=29), date_to=today
+    )
+
+    # Ingestion health — real IngestLog rows.
+    recent_logs = list(IngestLog.objects.filter(source="transactions").order_by("-started_at")[:10])
+    last_transactions_run = (
+        IngestLog.objects.filter(source="transactions").order_by("-started_at").first()
+    )
+
+    # Server-side pagination — never load the full ledger client-side.
+    try:
+        page = max(1, int(request.GET.get("page", "1")))
+    except ValueError:
+        page = 1
+    page_size = 25
+    onus_only = request.GET.get("mode") == "onus"
+    txn_rows, txn_total = services.list_transactions(
+        date_from=_parse_date(request.GET.get("date_from")),
+        date_to=_parse_date(request.GET.get("date_to")),
+        onus_only=onus_only,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+    )
+
+    return render(
+        request,
+        "dashboard/transactions.html",
+        {
+            "today": today,
+            "yesterday": previous_date,
+            "latest_data_date": latest_data_date,
+            "today_has_data": today_activity is not None,
+            "type_distribution_hint": "today + yesterday, allow-listed types only",
+            "txn_count_today": _metric(today_activity, "txn_count"),
+            "txn_count_yesterday": _metric(yesterday_activity, "txn_count"),
+            "txn_amount_today": _metric(today_activity, "txn_amount"),
+            "txn_amount_yesterday": _metric(yesterday_activity, "txn_amount"),
+            "onus_txn_count_today": _metric(today_activity, "onus_txn_count"),
+            "active_csps_today": active_csps_today,
+            "type_distribution": type_distribution,
+            "type_distribution_json": [
+                {
+                    "txn_type": d["txn_type"],
+                    "count": d["count"],
+                    "amount": _decimal_to_float(d["amount"]),
+                }
+                for d in type_distribution
+            ],
+            "activity_series": [
+                {"date": str(r["activity_date"]), "value": r["txn_count"]}
+                for r in activity_series_30d
+            ],
+            "onus_activity_series": [
+                {"date": str(r["activity_date"]), "value": r["onus_txn_count"]}
+                for r in activity_series_30d
+            ],
+            "recent_logs": recent_logs,
+            "last_transactions_run": last_transactions_run,
+            "txn_rows": txn_rows,
+            "txn_total": txn_total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": max(1, -(-txn_total // page_size)),
+            "onus_only": onus_only,
+            "date_from": request.GET.get("date_from", ""),
+            "date_to": request.GET.get("date_to", ""),
+            "total": txn_total,
+            "qs_prev": querystring(request, page=page - 1),
+            "qs_next": querystring(request, page=page + 1),
+            "charts": {
+                "activity": chart_spec(
+                    "Eligible transactions per day (transaction workbook)",
+                    "count",
+                    [
+                        {
+                            "name": "All approved types",
+                            "color": "s1",
+                            "points": chart_points(
+                                [
+                                    {"date": r["activity_date"], "value": r["txn_count"]}
+                                    for r in activity_series_30d
+                                ]
+                            ),
+                        },
+                        {
+                            "name": "On-us types only",
+                            "color": "s2",
+                            "points": chart_points(
+                                [
+                                    {"date": r["activity_date"], "value": r["onus_txn_count"]}
+                                    for r in activity_series_30d
+                                ]
+                            ),
+                        },
+                    ],
+                    empty="No workbook activity in the last 30 days.",
+                ),
+                "types": chart_spec(
+                    "Transactions by type, today and yesterday",
+                    "count",
+                    [
+                        {
+                            "name": "Transactions",
+                            "color": "s1",
+                            "points": [[d["txn_type"], d["count"]] for d in type_distribution],
+                        }
+                    ],
+                    kind="bars",
+                    categorical=True,
+                    empty="No transactions for these two days.",
+                ),
+            },
+        },
+    )
+
+
+@login_required
+def trends(request):
+    bounds = services.get_daily_activity_date_bounds()
+    date_from = _parse_date(request.GET.get("from"))
+    date_to = _parse_date(request.GET.get("to"))
+
+    # No explicit range in the URL: default to the full available ledger
+    # rather than "today minus N days" — the transaction export is a fixed
+    # historical range (e.g. one month), not a rolling live feed.
+    if date_from is None and date_to is None and bounds:
+        date_from, date_to = bounds
+
+    network_activity = services.get_network_daily_trend(date_from=date_from, date_to=date_to)
+
+    def series(key, cast=float):
+        return [{"date": str(a["activity_date"]), "value": cast(a[key])} for a in network_activity]
+
+    net_flow_series = series("net_flow")
+    withdrawal_count_series = series("withdrawal_count", int)
+    deposit_count_series = series("deposit_count", int)
+    withdrawal_amount_series = series("withdrawal_amount")
+    deposit_amount_series = series("deposit_amount")
+    overall_txn_count_series = series("txn_count", int)
+    # onus_txn_count is summed the same way get_network_daily_trend() itself
+    # sums it ("row[col] or 0") — a NULL only occurs for pre-ONUS-extension
+    # mart rows, never for a real row the same dbt run also populated
+    # txn_count for, so treating it as 0 here is consistent, not a
+    # fabricated "no activity" claim.
+    onus_txn_count_series = [
+        {"date": str(a["activity_date"]), "value": int(a["onus_txn_count"] or 0)}
+        for a in network_activity
+    ]
+
+    kpis = {
+        "txn_count": sum(a["txn_count"] for a in network_activity),
+        "txn_amount": float(sum(a["txn_amount"] for a in network_activity)),
+        "net_flow": float(sum(a["net_flow"] for a in network_activity)),
+        "withdrawal_amount": float(sum(a["withdrawal_amount"] for a in network_activity)),
+        "deposit_amount": float(sum(a["deposit_amount"] for a in network_activity)),
+        "onus_txn_count": sum(a["onus_txn_count"] or 0 for a in network_activity),
+    }
+
+    month = services.current_month()
+    overview = cache_aside(
+        f"overview:{month}",
+        ttl=settings.DASHBOARD_CACHE_TTL,
+        fn=lambda: services.get_overview(month),
+    )
+    summaries, _ = services.list_monthly_summaries(month=month, limit=100000)
+    trend_counts = {"improving": 0, "declining": 0, "stable": 0}
+    for ms in summaries:
+        trend_counts[ms.trend_flag or "stable"] = trend_counts.get(ms.trend_flag or "stable", 0) + 1
+
+    account_growth = cache_aside(
+        "network_account_growth",
+        ttl=settings.DASHBOARD_CACHE_TTL,
+        fn=services.get_network_account_growth,
+    )
+    account_growth_series = [
+        {"date": str(g["date"]), "value": g["total_accounts"]} for g in account_growth
+    ]
+    latest_account_growth = account_growth[-1] if account_growth else None
+
+    # Today-vs-yesterday transaction comparison: today is the present IST day and yesterday the
+    # day before, as everywhere else in the project. When the transaction batch for today has
+    # not arrived yet there is no row for it and the comparison reads "no data" -- it never
+    # slides back to an older day and calls it today.
+    txn_today = timezone.localdate()
+    txn_yesterday = txn_today - dt.timedelta(days=1)
+    today_yesterday = {
+        a["activity_date"]: a
+        for a in services.get_network_daily_trend(date_from=txn_yesterday, date_to=txn_today)
+    }
+    today_activity = today_yesterday.get(txn_today)
+    yesterday_activity = today_yesterday.get(txn_yesterday)
+
+    def _network_metric_comparison(key):
+        current = today_activity[key] if today_activity else None
+        previous = yesterday_activity[key] if yesterday_activity else None
+        return comparison.ComparisonResult(
+            txn_today,
+            txn_yesterday,
+            decimal.Decimal(str(current)) if current is not None else None,
+            decimal.Decimal(str(previous)) if previous is not None else None,
+        )
+
+    txn_count_comparison = _network_metric_comparison("txn_count")
+    txn_amount_comparison = _network_metric_comparison("txn_amount")
+
+    # CSP heatmap — balance-based (comparison.bulk_compare_csps reads
+    # DailyBalance, which the Calling Sheet keeps genuinely live via a
+    # ~60s poll), so this one correctly uses real wall-clock today, same
+    # canonical comparison home()/csp_directory() already use.
+    today = timezone.localdate()
+    heatmap_comparison_date = comparison.resolve_comparison_date(today)
+    heatmap_comparisons = comparison.bulk_compare_csps(
+        today, heatmap_comparison_date, mode="overall"
+    )
+    heatmap_rows = sorted(
+        (_comparison_row(c) for c in heatmap_comparisons), key=lambda r: r["csp_code"]
+    )
+
+    return render(
+        request,
+        "dashboard/trends.html",
+        {
+            "withdrawal_count_series": withdrawal_count_series,
+            "deposit_count_series": deposit_count_series,
+            "withdrawal_amount_series": withdrawal_amount_series,
+            "deposit_amount_series": deposit_amount_series,
+            "overall_txn_count_series": overall_txn_count_series,
+            "onus_txn_count_series": onus_txn_count_series,
+            "txn_count_comparison": txn_count_comparison,
+            "txn_amount_comparison": txn_amount_comparison,
+            "net_flow_series": net_flow_series,
+            "kpis": kpis,
+            "has_activity_data": bool(network_activity),
+            "activity_days": len(network_activity),
+            "trend_counts": trend_counts,
+            "slab_distribution": overview["slab_distribution"],
+            "csp_with_data": len(summaries),
+            "month": month,
+            "min_date": bounds[0].isoformat() if bounds else "",
+            "max_date": bounds[1].isoformat() if bounds else "",
+            "selected_from": date_from.isoformat() if date_from else "",
+            "selected_to": date_to.isoformat() if date_to else "",
+            "account_growth_series": account_growth_series,
+            "latest_account_growth": latest_account_growth,
+            "heatmap_rows": heatmap_rows,
+            "heatmap_current_date": today,
+            "heatmap_comparison_date": heatmap_comparison_date,
+            "charts": {
+                "counts": chart_spec(
+                    "Transactions per day by direction",
+                    "count",
+                    [
+                        {
+                            "name": "Deposits",
+                            "color": "s1",
+                            "points": chart_points(deposit_count_series),
+                        },
+                        {
+                            "name": "Withdrawals",
+                            "color": "s2",
+                            "points": chart_points(withdrawal_count_series),
+                        },
+                    ],
+                    empty="No workbook activity in this range.",
+                ),
+                "amounts": chart_spec(
+                    "Value per day by direction",
+                    "inr",
+                    [
+                        {
+                            "name": "Deposits",
+                            "color": "s1",
+                            "points": chart_points(deposit_amount_series),
+                        },
+                        {
+                            "name": "Withdrawals",
+                            "color": "s2",
+                            "points": chart_points(withdrawal_amount_series),
+                        },
+                        {
+                            "name": "Net (pool in minus out)",
+                            "color": "s3",
+                            "points": chart_points(net_flow_series),
+                        },
+                    ],
+                    empty="No workbook activity in this range.",
+                ),
+                "accounts": chart_spec(
+                    "Total customer accounts",
+                    "count",
+                    [
+                        {
+                            "name": "Accounts",
+                            "color": "s1",
+                            "step": True,
+                            "points": chart_points(account_growth_series),
+                        },
+                    ],
+                    empty="No account counts recorded yet.",
+                ),
+            },
+        },
+    )
+
+
+@login_required
+def csp_activity_json(request, csp_code: str):
+    """Small JSON endpoint for the detail page's chart — session-authenticated,
+    not the public API (no X-API-Key involved)."""
+    date_from = _parse_date(request.GET.get("from"))
+    date_to = _parse_date(request.GET.get("to"))
+    activity = services.get_csp_daily_activity(csp_code, date_from=date_from, date_to=date_to)
+    if date_from is None and date_to is None:
+        activity = activity[-60:]
+    payload = [{"date": str(a["activity_date"]), "txn_count": a["txn_count"]} for a in activity]
+    return JsonResponse({"activity": payload})
+
+
+_RANGES = (7, 30, 90)
+
+
+def _days_param(request) -> int:
+    try:
+        days = int(request.GET.get("range", 30))
+    except ValueError:
+        return 30
+    return days if days in _RANGES else 30
+
+
+def _cached(prefix: str, days: int, fn):
+    return cache_aside(f"{prefix}:{days}", ttl=settings.DASHBOARD_CACHE_TTL, fn=fn)
+
+
+def _chart_payload(movement: dict) -> dict:
+    keep = (
+        "date",
+        "withdrawals",
+        "deposits",
+        "net_customer_flow",
+        "pool_credits",
+        "pool_debits",
+        "net_pool_flow",
+        "txn_count",
+        "flow_status",
+        "total_accounts",
+        "account_growth",
+        "observed_avg_balance",
+        "estimated_avg_balance",
+    )
+    return bankflow_intelligence.plain(
+        {
+            "series": [{k: p[k] for k in keep} for p in movement["series"]],
+            "account_source": movement["account_source"],
+        }
+    )
+
+
+@login_required
+def money_movement(request):
+    """Customer withdrawals, deposits and the difference, day by day -- the plain version of the
+    flow data."""
+    days = _days_param(request)
+    date_from, date_to = bankflow_intelligence.resolve_range(days)
+    summary = _cached(
+        "mm:summary", days, lambda: bankflow_intelligence.dashboard_summary(date_from, date_to)
+    )
+    movement = _cached(
+        "mm:movement", days, lambda: bankflow_intelligence.network_movement(date_from, date_to)
+    )
+    P = bankflow_intelligence.plain
+    flow_days = [p for p in movement["series"] if p["withdrawals"] is not None]
+    charts = {
+        "money": chart_spec(
+            "Customer withdrawals and deposits per day",
+            "inr",
+            [
+                {
+                    "name": "Deposited by customers",
+                    "color": "s1",
+                    "points": [[str(p["date"]), P(p["deposits"])] for p in flow_days],
+                },
+                {
+                    "name": "Withdrawn by customers",
+                    "color": "s2",
+                    "points": [[str(p["date"]), P(p["withdrawals"])] for p in flow_days],
+                },
+                {
+                    "name": "Deposits minus withdrawals",
+                    "color": "s3",
+                    "points": [[str(p["date"]), P(p["net_customer_flow"])] for p in flow_days],
+                },
+            ],
+            kind="bars",
+            empty="No bank statement covers this period yet.",
+        )
+    }
+    return render(
+        request,
+        "dashboard/money_movement.html",
+        {
+            "days": days,
+            "ranges": _RANGES,
+            "date_from": date_from,
+            "date_to": date_to,
+            "summary": summary,
+            "notes": plain.data_notes(summary),
+            "day_rows": list(reversed(movement["series"])),
+            "charts": charts,
+            "movement_notes": movement["notes"],
+        },
+    )
+
+
+def _csp_day_compare(csp_code: str) -> dict | None:
+    """Today vs yesterday for one CSP; None (panel hidden) if it cannot be computed."""
+    try:
+        return bankflow_intelligence.day_compare(csp_codes=[csp_code])
+    except Exception:  # noqa: BLE001 -- a side panel must never break the CSP page
+        return None
+
+
+@login_required
+def shell_data(request):
+    """What the page shell shows around the content, for the pages that rendered without it
+    because it was not cached yet: the sidebar count and the today-vs-yesterday strip as HTML."""
+    from django.template.loader import render_to_string
+
+    dc = shell.day_compare()
+    payload = {
+        "attention_count": shell.attention_count(),
+        "strip_html": (
+            render_to_string("dashboard/components/day_compare.html", {"dc": dc}) if dc else None
+        ),
+    }
+    response = JsonResponse(payload)
+    response["Cache-Control"] = "private, max-age=30"
+    return response
+
+
+@login_required
+def more(request):
+    from . import navigation
+
+    return render(
+        request, "dashboard/more.html", {"groups": navigation.more_groups(request.user.is_staff)}
+    )

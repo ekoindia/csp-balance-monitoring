@@ -1,0 +1,46 @@
+{% extends "dashboard/base.html" %}
+{% block title %}AI governance · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / Assistants</div>
+  <h1>AI governance</h1>
+  <p class="lede">Record who owns each AI workflow, what data and tools it may use, its output limits, required human oversight, and when the policy must be reviewed.</p>
+</div><div class="row"><a class="btn sm" href="{% url 'dashboard:agent_tools' %}">Tools and permissions</a><a class="btn sm" href="{% url 'dashboard:ai_operations' %}">AI operations</a></div></div>
+{% endblock %}
+{% block content %}
+{% if messages %}{% for message in messages %}<div class="callout {% if message.tags == 'error' %}warn{% else %}info{% endif %}" role="status"><div>{{ message }}</div></div>{% endfor %}{% endif %}
+<div class="callout info"><div>Draft governance entries do not count as approval. Only a superuser can approve or retire a version; once approved, its policy content is immutable. Create a new version when a policy changes.</div></div>
+
+<section class="grid g4" aria-label="Current oversight queue">
+  <div class="card stat"><div class="label">Policy reviews due</div><div class="value">{{ overdue_records|length }}</div><div class="hint">Approved versions due for review today or earlier.</div></div>
+  <div class="card stat"><div class="label">Memory awaiting approval</div><div class="value">{{ pending_memory_count }}</div><div class="hint"><a href="{% url 'dashboard:agent_memory' %}">Open agent memory</a></div></div>
+  <div class="card stat"><div class="label">Knowledge awaiting approval</div><div class="value">{{ pending_knowledge_count }}</div><div class="hint"><a href="{% url 'dashboard:knowledge_base' %}">Open knowledge base</a></div></div>
+  <div class="card stat"><div class="label">Message drafts awaiting review</div><div class="value">{{ pending_message_count }}</div><div class="hint"><a href="{% url 'dashboard:messaging' %}">Open message queue</a></div></div>
+</section>
+<section class="grid g2">
+  <div class="card"><header><div><h2>Runtime signals · last 30 days</h2><p>Operational events that may need review.</p></div></header><div class="body"><dl class="kv"><dt>Drafts blocked by guardrails</dt><dd>{{ blocked_guardrails_30d }}</dd><dt>Failed or denied tool calls</dt><dd>{{ failed_tool_calls_30d }}</dd></dl><p class="small muted">Review details in <a href="{% url 'dashboard:ai_operations' %}">AI Operations</a> and <a href="{% url 'dashboard:agent_tools' %}">Agent tools</a>.</p></div></div>
+  <div class="card"><header><div><h2>Approval boundaries</h2><p>Existing controls that apply alongside the governance register.</p></div></header><div class="body"><ul><li>Superuser approval activates memory and knowledge sources.</li><li>Superuser approval is required for each governance policy version.</li><li>Every CSP-facing draft stays in the human approval queue; this app does not send it.</li><li>Tool permissions and draft guardrails are enforced at runtime.</li></ul></div></div>
+</section>
+
+<section class="grid g3">
+  <div class="card"><header><div><h2>Memory drafts</h2><p>{{ pending_memory_count }} awaiting superuser approval.</p></div></header><div class="body">{% for item in pending_memory %}<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>{{ item.title }}</b><div class="small muted">{{ item.created_at|date:"M j, Y" }} · {{ item.get_scope_display }}</div></div>{% empty %}<p class="muted">No memory drafts.</p>{% endfor %}<a class="btn sm" href="{% url 'dashboard:agent_memory' %}">Review memory</a></div></div>
+  <div class="card"><header><div><h2>Knowledge drafts</h2><p>{{ pending_knowledge_count }} awaiting superuser approval.</p></div></header><div class="body">{% for item in pending_knowledge %}<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>{{ item.title }}</b><div class="small muted">{{ item.source }} · {{ item.created_at|date:"M j, Y" }}</div></div>{% empty %}<p class="muted">No knowledge drafts.</p>{% endfor %}<a class="btn sm" href="{% url 'dashboard:knowledge_base' %}">Review knowledge</a></div></div>
+  <div class="card"><header><div><h2>Message drafts</h2><p>{{ pending_message_count }} waiting for human review.</p></div></header><div class="body">{% for item in pending_messages %}<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>{{ item.csp.name|default:item.csp_id }}</b><div class="small">{{ item.text|truncatechars:90 }}</div></div>{% empty %}<p class="muted">No drafts awaiting review.</p>{% endfor %}<a class="btn sm" href="{% url 'dashboard:messaging' %}">Review message queue</a></div></div>
+</section>
+
+<section class="card"><header><div><h2>AI workflow governance register</h2><p>{{ records|length }} versioned record(s). {% if is_superuser %}You can approve drafts and retire approved policies.{% else %}Only superusers can approve or retire a policy.{% endif %}</p></div></header>
+  <div class="body table-wrap"><table class="t"><thead><tr><th>Workflow / version</th><th>Risk and owner</th><th>Data and tools</th><th>Limits and oversight</th><th>Review / status</th><th>Approval</th></tr></thead><tbody>
+    {% for record in records %}<tr><td><b>{{ record.name }}</b><div class="small muted">{{ record.get_ai_system_display }} · v{{ record.version_label }}</div><div class="small">{{ record.purpose }}</div></td><td>{{ record.get_risk_tier_display }} · {{ record.owner_team }}</td><td><b>Used</b><div class="small">{{ record.data_categories|linebreaksbr }}</div><b>Excluded</b><div class="small">{{ record.excluded_data|default:"Not specified"|linebreaksbr }}</div><b>Tools</b><div class="small">{% for name in record.permitted_tools %}{{ name|cut:"_"|title }}{% if not forloop.last %}, {% endif %}{% empty %}No registered tools{% endfor %}</div></td><td><b>Limits</b><div class="small">{{ record.output_limits|linebreaksbr }}</div><b>Oversight</b><div class="small">{{ record.human_oversight|linebreaksbr }}</div></td><td>{{ record.review_due|date:"M j, Y" }}{% if record in overdue_records %}<div class="small" style="color:var(--bad)">Review due</div>{% endif %}<div class="small">{{ record.get_status_display }}</div></td><td>{% if record.approved_by %}<div>{{ record.approved_by.get_full_name|default:record.approved_by.username }}</div><div class="small">{{ record.approved_at|date:"M j, Y g:i a" }}</div>{% elif record.created_by %}<div class="small">Draft by {{ record.created_by.get_full_name|default:record.created_by.username }}</div>{% endif %}
+      {% if record.status == "draft" %}<a class="btn sm" href="?edit={{ record.id }}">Edit draft</a>{% endif %}
+      {% if is_superuser and record.status == "draft" %}<form method="post" style="margin-top:6px">{% csrf_token %}<input type="hidden" name="record_id" value="{{ record.id }}"><button class="btn sm primary" type="submit" name="action" value="approve_record">Approve version</button></form>{% elif is_superuser and record.status == "approved" %}<form method="post" style="margin-top:6px">{% csrf_token %}<input type="hidden" name="record_id" value="{{ record.id }}"><button class="btn sm" type="submit" name="action" value="retire_record">Retire version</button></form>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="6" class="muted">No governance entries yet. Add the first workflow record below.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+
+<section class="card"><header><div><h2>{% if edit_record %}Edit governance draft{% else %}Add a governance version{% endif %}</h2><p>New entries start as drafts and require a superuser to approve them.</p></div></header>
+  <div class="body"><form method="post" class="stack">{% csrf_token %}<input type="hidden" name="action" value="{% if edit_record %}save_record{% else %}add_record{% endif %}">{% if edit_record %}<input type="hidden" name="record_id" value="{{ edit_record.id }}">{% endif %}{% if form.non_field_errors %}<div class="callout warn">{{ form.non_field_errors }}</div>{% endif %}
+    {% for field in form %}<div class="stack" style="gap:5px"><label for="{{ field.id_for_label }}"><b>{{ field.label }}</b></label>{{ field }}{% if field.help_text %}<span class="small muted">{{ field.help_text }}</span>{% endif %}{% for error in field.errors %}<span class="small" role="alert" style="color:var(--bad)">{{ error }}</span>{% endfor %}</div>{% endfor %}
+    <div class="row"><button class="btn primary" type="submit">Save policy draft</button>{% if edit_record %}<a class="btn" href="{% url 'dashboard:agent_governance' %}">Cancel</a>{% endif %}</div>
+  </form></div>
+</section>
+{% endblock %}

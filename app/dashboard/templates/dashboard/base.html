@@ -1,0 +1,76 @@
+{% load static %}<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CSP Balance Intelligence{% endblock %}</title>
+  <link rel="icon" type="image/png" href="{% static 'dashboard/eko-kiosk-logo.png' %}">
+  <script>try{var t=localStorage.getItem("csp-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <link rel="stylesheet" href="{% static 'dashboard/app.css' %}?v=20261126-soft-ui">
+  {% block head %}{% endblock %}
+</head>
+<body{% if user.is_authenticated and shell_lazy %} data-shell-url="{% url 'dashboard:shell_data' %}"{% endif %}>
+{% if user.is_authenticated %}
+<a class="skip" href="#main">Skip to main content</a>
+<div class="app">
+  <div class="scrim" id="scrim"></div>
+  <nav class="nav" id="nav" aria-label="Main">
+    <a class="brand" href="{% url 'dashboard:home' %}">
+      <img class="brand-logo" src="{% static 'dashboard/eko-kiosk-logo.png' %}" alt="Eko Kiosk" width="107" height="70">
+      <span><b>CSP Balance Intelligence</b><span>{% if env_badge %}{{ env_badge|capfirst }} environment{% endif %}</span></span>
+    </a>
+    {% for group, items in nav_groups %}
+      <div class="nav-group">{{ group }}</div>
+      {% for n in items %}
+      <a class="item" href="{{ n.href }}"{% if n.active %} aria-current="page"{% endif %}>
+        {% include "dashboard/_icon.html" with name=n.icon %}<span>{{ n.label }}</span>
+        {% if n.key == "review" %}<span class="count" id="review-count"{% if not needs_attention_count %} hidden{% endif %} title="Items to review">{{ needs_attention_count|default_if_none:"" }}</span>{% endif %}
+      </a>
+      {% endfor %}
+    {% endfor %}
+    <div class="nav-foot">Estimates are for planning only. Official balance figures stay unchanged.</div>
+  </nav>
+
+  <div class="main">
+    <header class="topbar">
+      <button type="button" class="btn menu-btn" id="menu-btn" aria-label="Open navigation" aria-expanded="false" aria-controls="nav">{% include "dashboard/_icon.html" with name="menu" %}<span class="sr">Menu</span></button>
+      <form class="search" role="search" action="{% url 'dashboard:csp_directory' %}" method="get">
+        {% include "dashboard/_icon.html" with name="search" %}
+        <label class="sr" for="global-q">Find a CSP</label>
+        <input id="global-q" type="search" name="q" placeholder="Find a CSP by name or code" autocomplete="off">
+      </form>
+      <span class="spacer"></span>
+      <a class="fresh {% if freshness.overall_status == 'fresh' %}ok{% elif freshness.overall_status == 'delayed' %}warn{% else %}bad{% endif %}" href="{% url 'dashboard:data_readiness' %}" title="See when the latest data arrived.">
+        <i class="dot"></i><span><span class="long">Latest data: </span>{% if freshness.overall_status == 'fresh' %}Up to date{% elif freshness.overall_status == 'delayed' %}Delayed{% else %}Check needed{% endif %}{% if freshness.calling_sheet_last_success %} &middot; {{ freshness.calling_sheet_last_success|timesince }} ago{% endif %}</span>
+      </a>
+      <div class="menu">
+        <button type="button" class="btn" data-menu-btn aria-haspopup="true" aria-expanded="false">My account</button>
+        <div class="menu-panel" data-menu-panel hidden>
+          <div class="who"><b>{{ user.get_username }}</b><span class="small muted">{% if user.is_staff %}Can access staff tools and reports{% else %}Can view reports{% endif %}</span></div>
+          <button type="button" class="row" id="theme-toggle">Switch to dark theme</button>
+          <form method="post" action="{% url 'dashboard:logout' %}">{% csrf_token %}<button type="submit" class="row">Log out</button></form>
+        </div>
+      </div>
+    </header>
+
+    <main id="main" class="page">
+      {% block header %}{% endblock %}
+      {% if nav_tabs %}
+      <nav class="tabs" aria-label="Pages in this section">
+        {% for t in nav_tabs %}<a href="{{ t.href }}"{% if t.active %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}
+      </nav>
+      {% endif %}
+      {% if day_compare %}{% include "dashboard/components/day_compare.html" with dc=day_compare %}
+      {% elif day_compare_pending %}<div id="dc-slot" class="card" role="status" aria-busy="true"><div class="body muted">Loading today versus yesterday&hellip;</div></div>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+{% else %}
+  {% block anon %}{% endblock %}
+{% endif %}
+<script>window.cspDetailUrl=function(c){return "{% url 'dashboard:csp_detail' csp_code='__CODE__' %}".replace("__CODE__",encodeURIComponent(c));};</script>
+<script src="{% static 'dashboard/app.js' %}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,20 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Proposed actions · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div><h1>Proposed actions</h1>
+  <p class="lede">Everything the assistant has proposed or done. Read-only: nothing here runs by itself, and the only approve and reject control is for message drafts under <a href="{% url 'dashboard:approvals' %}">Approvals</a>.</p></div></div>
+{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="body"><form class="filters" method="get"><label>Status<select name="status" data-autosubmit><option value="">All</option>{% for value, label in status_choices %}<option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label></form>
+    <p class="small muted" style="margin-top:8px">{{ total|intc }} match.</p></div>
+  <div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>CSP</th><th>Type</th><th>Description</th><th>Status</th></tr></thead><tbody>
+    {% for a in action_rows %}
+    <tr><td>{{ a.created_at|date:"j M, g:i a" }}</td><td>{% if a.csp %}<a href="{% url 'dashboard:csp_detail' a.csp_id %}">{{ a.csp.name|default:a.csp_id }}</a><span class="sub mono">{{ a.csp_id }}</span>{% else %}<span class="muted">Network-wide</span>{% endif %}</td>
+      <td>{{ a.get_action_type_display }}</td><td class="small">{{ a.description|truncatechars:120 }}{% if a.draft_message %} <a href="{% url 'dashboard:messaging' %}">(review draft)</a>{% endif %}</td>
+      <td>{% include "dashboard/components/badge.html" with tone=a.status|state_tone text=a.get_status_display %}{% if a.status == "pending_approval" %} <span class="badge shadow">Waiting for a person</span>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="5">{% include "dashboard/components/empty.html" with title="No assistant actions yet" text="Proposed follow-ups and review flags appear once the assistant has run." %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

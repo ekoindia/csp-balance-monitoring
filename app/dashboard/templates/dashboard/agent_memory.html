@@ -1,0 +1,84 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Agent memory · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / Assistants</div>
+    <h1>Agent memory</h1>
+    <p class="lede">Add durable context that may help future CSP investigations. Current balances and activity are always read from live data.</p>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+{% if messages %}
+  {% for message in messages %}<div class="callout {% if message.tags == 'error' %}warn{% else %}info{% endif %}" role="status"><div>{{ message }}</div></div>{% endfor %}
+{% endif %}
+<div class="callout info"><div><b>How this works</b> Entries you submit start as drafts. A superuser must approve them before the assistant can use them while drafting CSP nudges. Memories are background context only; verified, current data takes precedence. Approved memory may be sent to the configured language model when a draft is generated. Do not include passwords, account numbers, or personal contact details.</div></div>
+
+<section class="card">
+  <header><div><h2>Add a memory</h2><p>Record a stable note, preference, lesson, or constraint, and where it came from.</p></div></header>
+  <div class="body">
+    <form method="post" class="stack" novalidate>
+      {% csrf_token %}
+      {% if editing_id %}<input type="hidden" name="memory_id" value="{{ editing_id }}">{% endif %}
+      {% if form.non_field_errors %}<div class="callout warn" role="alert"><div>{{ form.non_field_errors }}</div></div>{% endif %}
+      <div class="grid g2">
+        {% for field in form %}
+        <div class="stack" style="gap:5px">
+          <label for="{{ field.id_for_label }}"><b>{{ field.label }}</b></label>
+          {{ field }}
+          {% if field.help_text %}<span class="small muted">{{ field.help_text }}</span>{% endif %}
+          {% for error in field.errors %}<span class="small" role="alert" style="color:var(--bad)">{{ error }}</span>{% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+      <div class="row">
+        <button type="submit" name="action" value="{% if editing_id %}save{% else %}create{% endif %}" class="btn primary">{% if editing_id %}Save changes{% else %}Save as draft{% endif %}</button>
+        {% if editing_id %}<a class="btn" href="{% url 'dashboard:agent_memory' %}">Cancel</a>{% endif %}
+      </div>
+    </form>
+  </div>
+</section>
+
+<section class="grid g3" aria-label="Memory counts">
+  {% for value, label in status_choices %}
+  <a class="card stat" href="?status={{ value }}"{% if status_filter == value %} aria-current="true"{% endif %}>
+    <div class="label"><span>{{ label }}</span></div><div class="value">{{ status_counts|get_item:value }}</div>
+  </a>
+  {% endfor %}
+</section>
+
+<section class="card">
+  <header><div><h2>Saved memories</h2><p>Newest first. {{ total }} result{{ total|pluralize }}.</p></div><a class="btn sm" href="{% url 'dashboard:agent_memory' %}">All statuses</a></header>
+  <div class="body">
+    <form method="get" class="filters" role="search">
+      <label>Search<input type="search" name="q" value="{{ search }}" placeholder="Title, note, source, CSP"></label>
+      <label>Status<select name="status"><option value="">All</option>{% for value, label in status_choices %}<option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Scope<select name="scope"><option value="">All</option>{% for value, label in scope_choices %}<option value="{{ value }}"{% if scope_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Type<select name="kind"><option value="">All</option>{% for value, label in kind_choices %}<option value="{{ value }}"{% if kind_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>CSP<select name="csp"><option value="">All CSPs</option>{% for csp in csps %}<option value="{{ csp.csp_code }}"{% if csp_filter == csp.csp_code %} selected{% endif %}>{{ csp.csp_code }} · {{ csp.name }}</option>{% endfor %}</select></label>
+      <button class="btn" type="submit">Filter</button>
+    </form>
+  </div>
+  <div class="body flush table-wrap">
+    <table class="t"><thead><tr><th>Memory</th><th>Scope</th><th>Source</th><th>Status</th><th>Review</th><th>Action</th></tr></thead><tbody>
+      {% for memory in memories %}
+      <tr>
+        <td class="name"><b>{{ memory.title }}</b><span class="sub">{{ memory.get_kind_display }} · {{ memory.content }}</span></td>
+        <td>{% if memory.csp %}{{ memory.csp.name|default:memory.csp_id }}<span class="sub mono">{{ memory.csp_id }}</span>{% else %}Network-wide{% endif %}</td>
+        <td>{{ memory.source }}{% if memory.source_ref %}<span class="sub">{{ memory.source_ref }}</span>{% endif %}</td>
+        <td>{{ memory.get_status_display }}{% if memory.is_expired %}<span class="sub">Expired</span>{% elif memory.expires_at %}<span class="sub">Expires {{ memory.expires_at|date:"j M Y, g:i a" }}</span>{% endif %}</td>
+        <td>{% if memory.approved_by %}Approved by {{ memory.approved_by.get_username }}<span class="sub">{{ memory.approved_at|date:"j M Y, g:i a" }}</span>{% else %}Added by {{ memory.created_by.get_username|default:"staff" }}{% endif %}</td>
+        <td>
+          {% if memory.can_approve %}<form method="post">{% csrf_token %}<input type="hidden" name="memory_id" value="{{ memory.pk }}"><button class="btn sm primary" name="action" value="activate">Approve</button></form>{% endif %}
+          {% if memory.can_edit %}<a class="btn sm" href="?edit={{ memory.pk }}">Edit draft</a>{% endif %}
+          {% if memory.can_archive %}<form method="post">{% csrf_token %}<input type="hidden" name="memory_id" value="{{ memory.pk }}"><button class="btn sm" name="action" value="archive">Archive</button></form>{% endif %}
+          {% if not memory.can_approve and not memory.can_archive and not memory.can_edit %}<span class="muted">—</span>{% endif %}
+        </td>
+      </tr>
+      {% empty %}<tr><td colspan="6"><div class="body muted">No memories yet. Add one above to start the collection.</div></td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

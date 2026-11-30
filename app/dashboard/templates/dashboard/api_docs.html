@@ -1,0 +1,20 @@
+{% extends "dashboard/base.html" %}
+{% block title %}API documentation · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / API documentation</div>
+  <h1>API documentation</h1>
+  <p class="lede">The live reference for <span class="mono">/api/v1</span>, as another system would see it. Calling an endpoint needs its own <span class="mono">X-API-Key</span>; your dashboard sign-in does not grant one.</p></div></div>
+{% endblock %}
+{% block content %}
+<section class="card"><header><div><h2>Keys and scopes</h2><p>Every endpoint except health needs a key, issued per consumer with only the scopes it needs.</p></div></header>
+  <div class="body stack">
+    <div class="table-wrap"><table class="t"><thead><tr><th>Scope</th><th>Covers</th></tr></thead><tbody>
+      <tr><td class="mono">csp:read</td><td>CSP identity and monthly summary</td></tr><tr><td class="mono">balance:read</td><td>Balances and history</td></tr>
+      <tr><td class="mono">incentive:read</td><td>Rule #19 position</td></tr><tr><td class="mono">projection:read</td><td>Month-end projection (production)</td></tr>
+      <tr><td class="mono">transaction:read</td><td>Workbook transactions</td></tr><tr><td class="mono">comparison:read</td><td>Day-by-day comparisons</td></tr>
+      <tr><td class="mono">report:read</td><td>Overview, data readiness, review, SBI comparison, estimates and month-end outlook</td></tr></tbody></table></div>
+    <p class="small muted">To issue a key, run <span class="mono">python manage.py create_api_key &lt;name&gt; --scopes csp:read,balance:read</span> on the server. The key prints once. Never paste a key into a chat or ticket.</p>
+  </div></section>
+<iframe class="embed" src="{{ url_prefix }}/api/v1/docs" title="API documentation"></iframe>
+{% endblock %}

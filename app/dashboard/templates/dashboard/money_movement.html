@@ -1,0 +1,49 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Money movement · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <h1>Money movement</h1>
+    <p class="lede">Cash customers took out and put in through their CSPs, from the bank statements, {{ date_from|date:"j M" }} to {{ date_to|date:"j M Y" }}.</p>
+  </div>
+  <div class="seg" role="group" aria-label="Period">
+    {% for r in ranges %}<a href="?range={{ r }}"{% if r == days %} aria-current="true"{% endif %}>Last {{ r }} days</a>{% endfor %}
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+{% with fl=summary.flows %}
+{% for n in notes %}{% include "dashboard/components/callout.html" with tone=n.level text=n.text %}{% endfor %}
+
+<section class="grid g3" aria-label="Totals">
+  {% include "dashboard/components/stat.html" with label="Withdrawn by customers" value=fl.withdrawals|inr hint="A pool credit is a customer withdrawal." %}
+  {% include "dashboard/components/stat.html" with label="Deposited by customers" value=fl.deposits|inr hint="A pool debit is a customer deposit. Initial deposits count." %}
+  {% include "dashboard/components/stat.html" with label="Deposits minus withdrawals" value=fl.net_customer_flow|signed_inr hint="Positive means customer money grew." %}
+</section>
+<p class="small muted">Only eligible withdrawals and deposits, matched exactly to a CSP, are counted.{% if fl.other_types.txn_count %} Not counted: money transfers, other-bank withdrawals, loan and SSA deposits and unrecognised labels ({{ fl.other_types.txn_count|intc }} transactions).{% endif %}
+  Coverage: {{ fl.days_with_data }} of {{ fl.range_days }} days have a statement; {{ fl.proven_complete_days }} are proven complete.</p>
+
+<section class="card">
+  <header><div><h2>Withdrawals and deposits per day</h2><p>Days without a bank statement are left out of the chart, never drawn as zero.</p></div></header>
+  <div class="body">{{ charts.money|json_script:"chart-money" }}{% include "dashboard/components/chart.html" with id="chart-money" %}
+    <ul class="small muted" style="margin:10px 0 0;padding-left:18px">{% for n in movement_notes %}<li>{{ n }}</li>{% endfor %}</ul></div>
+</section>
+
+<section class="card">
+  <header><div><h2>Day by day</h2></div></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>Date</th><th class="num">Withdrawn</th><th class="num">Deposited</th><th class="num">Deposits minus withdrawals</th><th class="num">Transactions</th><th>Status</th></tr></thead><tbody>
+    {% for d in day_rows %}
+    <tr><td>{{ d.date|date:"D j M" }}</td>
+      {% if d.withdrawals is None %}
+        <td class="num muted">&mdash;</td><td class="num muted">&mdash;</td><td class="num muted">&mdash;</td><td class="num muted">&mdash;</td>
+        <td><span class="muted">No bank statement for this day</span></td>
+      {% else %}
+        <td class="num">{{ d.withdrawals|inr }}</td><td class="num">{{ d.deposits|inr }}</td><td class="num">{{ d.net_customer_flow|signed_inr }}</td><td class="num">{{ d.txn_count|intc }}</td>
+        <td>{% if d.flow_status == "complete" %}{% include "dashboard/components/badge.html" with tone="ok" text="Complete" %}{% else %}{% include "dashboard/components/badge.html" with tone="warn" text="May be incomplete" %}{% endif %}</td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </tbody></table></div>
+</section>
+{% endwith %}
+{% endblock %}

@@ -1,0 +1,7 @@
+{% if latest_insight %}
+  <p style="font-weight:650;margin:0 0 4px">{{ latest_insight.headline }}</p>
+  <p class="muted" style="margin:0">{{ latest_insight.body }}</p>
+  <p style="margin-top:8px">{% include "dashboard/components/badge.html" with tone="shadow" text="AI suggestion, not a verified fact" %}</p>
+{% else %}
+  <p class="muted" style="margin:0">No AI briefing generated yet. It is written once a day when the AI service is configured.</p>
+{% endif %}

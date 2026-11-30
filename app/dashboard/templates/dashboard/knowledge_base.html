@@ -1,0 +1,89 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Knowledge base · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / Assistants</div>
+    <h1>Knowledge base</h1>
+    <p class="lede">Manage source-backed rules, policies, and procedures that the assistant can search when preparing recommendations.</p>
+  </div>
+  <div class="row"><a class="btn sm" href="{% url 'dashboard:knowledge_evaluations' %}">Evaluate retrieval</a></div>
+</div>
+{% endblock %}
+{% block content %}
+{% if messages %}{% for message in messages %}<div class="callout {% if message.tags == 'error' %}warn{% else %}info{% endif %}" role="status"><div>{{ message }}</div></div>{% endfor %}{% endif %}
+<div class="callout info"><div><b>Source and approval matter.</b> New documents are drafts until a superuser approves them. Approved excerpts may be sent to the configured language model during message drafting. Do not upload passwords, account numbers, customer contact details, or confidential files without authorization. Scanned image-only PDFs are not searchable.</div></div>
+
+<section class="card">
+  <header><div><h2>{% if editing_id %}Edit draft document{% else %}Add a reference{% endif %}</h2><p>Upload PDF, Word, Markdown, or UTF-8 text, or paste text directly. Original uploads are not retained.</p></div></header>
+  <div class="body">
+    <form method="post" enctype="multipart/form-data" class="stack" novalidate>
+      {% csrf_token %}
+      {% if editing_id %}<input type="hidden" name="document_id" value="{{ editing_id }}">{% endif %}
+      {% if form.non_field_errors %}<div class="callout warn" role="alert"><div>{{ form.non_field_errors }}</div></div>{% endif %}
+      <div class="grid g2">
+        {% for field in form %}{% if field.name != "file" %}
+        <div class="stack" style="gap:5px">
+          <label for="{{ field.id_for_label }}"><b>{{ field.label }}</b></label>{{ field }}
+          {% if field.help_text %}<span class="small muted">{{ field.help_text }}</span>{% endif %}
+          {% for error in field.errors %}<span class="small" role="alert" style="color:var(--bad)">{{ error }}</span>{% endfor %}
+        </div>{% endif %}
+        {% endfor %}
+        <div class="stack" style="gap:5px">
+          <label for="{{ form.file.id_for_label }}"><b>Source document</b></label>{{ form.file }}
+          {% if form.file.help_text %}<span class="small muted">{{ form.file.help_text }}</span>{% endif %}
+          {% for error in form.file.errors %}<span class="small" role="alert" style="color:var(--bad)">{{ error }}</span>{% endfor %}
+        </div>
+      </div>
+      <div class="row"><button type="submit" name="action" value="{% if editing_id %}save{% else %}create{% endif %}" class="btn primary">{% if editing_id %}Save draft{% else %}Save as draft{% endif %}</button>{% if editing_id %}<a class="btn" href="{% url 'dashboard:knowledge_base' %}">Cancel</a>{% endif %}</div>
+    </form>
+  </div>
+</section>
+
+<section class="card">
+  <header><div><h2>Search approved knowledge</h2><p>Preview the excerpts an investigation could retrieve. Each result includes its source and location.</p></div></header>
+  <div class="body">
+    <form method="get" class="filters">
+      <label style="min-width:min(500px,100%)">Search question<input type="search" name="lookup" value="{{ lookup }}" placeholder="e.g. Rule 19 eligibility or CSP follow-up process"></label>
+      <button class="btn primary" type="submit">Search knowledge</button>
+    </form>
+  </div>
+  {% if lookup %}<div class="body flush table-wrap"><table class="t"><thead><tr><th>Reference</th><th>Excerpt</th><th>Source</th></tr></thead><tbody>
+    {% for result in results %}<tr>
+      <td class="name"><b>{{ result.title }}</b><span class="sub">{{ result.category_label }} · v{{ result.version }}{% if result.heading %} · {{ result.heading }}{% endif %}{% if result.page_number %} · Page {{ result.page_number }}{% endif %}</span></td>
+      <td style="min-width:300px">{{ result.excerpt }}</td>
+      <td>{{ result.source }}{% if result.source_reference %}<span class="sub">{{ result.source_reference }}</span>{% endif %}</td>
+    </tr>{% empty %}<tr><td colspan="3"><div class="body muted">No approved, currently effective excerpt matched this search.</div></td></tr>{% endfor %}
+  </tbody></table></div>{% endif %}
+</section>
+
+<section class="grid g3" aria-label="Document counts">
+  {% for value, label in status_choices %}<a class="card stat" href="?status={{ value }}"{% if status_filter == value %} aria-current="true"{% endif %}><div class="label"><span>{{ label }}</span></div><div class="value">{{ status_counts|get_item:value }}</div></a>{% endfor %}
+</section>
+
+<section class="card">
+  <header><div><h2>Reference documents</h2><p>{{ total }} document{{ total|pluralize }} in this view.</p></div><a class="btn sm" href="{% url 'dashboard:knowledge_base' %}">Clear filters</a></header>
+  <div class="body"><form method="get" class="filters" role="search">
+    <label>Search title, source, or content<input type="search" name="q" value="{{ search }}" placeholder="Search documents"></label>
+    <label>Status<select name="status"><option value="">All</option>{% for value, label in status_choices %}<option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <label>Category<select name="category"><option value="">All</option>{% for value, label in category_choices %}<option value="{{ value }}"{% if category_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <button class="btn" type="submit">Filter</button>
+  </form></div>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>Document</th><th>Source</th><th>Validity</th><th>Status</th><th>Chunks</th><th>Review</th><th>Actions</th></tr></thead><tbody>
+    {% for document in documents %}<tr>
+      <td class="name"><b>{{ document.title }}</b><span class="sub">{{ document.get_category_display }} · v{{ document.version_label }}{% if document.original_filename %} · {{ document.original_filename }}{% endif %}</span></td>
+      <td>{{ document.source }}{% if document.source_reference %}<span class="sub">{{ document.source_reference }}</span>{% endif %}</td>
+      <td>{% if document.effective_from %}From {{ document.effective_from|date:"j M Y" }}{% else %}Any date{% endif %}{% if document.effective_until %}<span class="sub">Through {{ document.effective_until|date:"j M Y" }}</span>{% endif %}</td>
+      <td>{{ document.get_status_display }}</td><td>{{ document.chunk_total }}</td>
+      <td>{% if document.approved_by %}Approved by {{ document.approved_by.get_username }}<span class="sub">{{ document.approved_at|date:"j M Y, g:i a" }}</span>{% else %}Added by {{ document.created_by.get_username|default:"staff" }}{% endif %}</td>
+      <td class="row">
+        {% if document.can_approve %}<form method="post">{% csrf_token %}<input type="hidden" name="document_id" value="{{ document.pk }}"><button class="btn sm primary" name="action" value="approve">Approve</button></form>{% endif %}
+        {% if document.can_edit %}<a class="btn sm" href="?edit={{ document.pk }}">Edit draft</a>{% endif %}
+        {% if document.can_archive %}<form method="post">{% csrf_token %}<input type="hidden" name="document_id" value="{{ document.pk }}"><button class="btn sm" name="action" value="archive">Archive</button></form>{% endif %}
+        {% if not document.can_approve and not document.can_edit and not document.can_archive %}<span class="muted">—</span>{% endif %}
+      </td>
+    </tr>{% empty %}<tr><td colspan="7"><div class="body muted">No documents match these filters.</div></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

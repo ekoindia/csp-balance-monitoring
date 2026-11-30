@@ -1,0 +1,50 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Transaction workbook · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <h1>Transaction workbook</h1>
+    <p class="lede">Activity from the monthly transaction workbook (approved types, success sheet only). This is context for the balances, not an input to the average balance. It is a separate source from the bank statements and uses its own approved list.</p>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+{% if not today_has_data %}
+  {% include "dashboard/components/callout.html" with tone="info" title="No workbook data for today yet. " text="The workbook arrives when the other team saves it, so today's figures show a dash instead of an older day. " %}
+  {% if latest_data_date %}<p class="small muted">The newest day on file is {{ latest_data_date|date:"j M Y" }}.</p>{% endif %}
+{% endif %}
+<section class="grid g4" aria-label="Today and yesterday">
+  {% include "dashboard/components/stat.html" with label="Transactions today" value=txn_count_today|intc hint="Compared with yesterday below." %}
+  {% include "dashboard/components/stat.html" with label="Amount today" value=txn_amount_today|inr hint="Approved types, all CSPs." %}
+  {% include "dashboard/components/stat.html" with label="On-us transactions today" value=onus_txn_count_today|intc hint="The four on-us types only." %}
+  {% include "dashboard/components/stat.html" with label="CSPs active today" value=active_csps_today|intc hint="At least one approved transaction today." %}
+</section>
+<p class="small muted">Yesterday ({{ yesterday|date:"j M" }}): {{ txn_count_yesterday|intc }} transactions, {{ txn_amount_yesterday|inr }}.</p>
+
+<section class="grid g2">
+  <div class="card"><header><div><h2>Transactions per day</h2><p>Last 30 days.</p></div></header><div class="body">{{ charts.activity|json_script:"chart-activity" }}{% include "dashboard/components/chart.html" with id="chart-activity" %}</div></div>
+  <div class="card"><header><div><h2>By type</h2><p>{{ type_distribution_hint }}</p></div></header><div class="body">{{ charts.types|json_script:"chart-types" }}{% include "dashboard/components/chart.html" with id="chart-types" %}</div></div>
+</section>
+
+<section class="card">
+  <header><div><h2>Recent workbook imports</h2><p>Last run: {% if last_transactions_run %}{{ last_transactions_run.started_at|timesince }} ago{% else %}never{% endif %}.</p></div></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>File</th><th>Status</th><th class="num">Rows read</th><th class="num">Approved</th><th class="num">Skipped</th><th>When</th></tr></thead><tbody>
+    {% for log in recent_logs %}<tr><td class="mono">{{ log.file_name|default:"—" }}</td><td>{% include "dashboard/components/badge.html" with tone=log.status|state_tone text=log.get_status_display %}</td><td class="num">{{ log.rows_read|intc }}</td><td class="num">{{ log.rows_valid|intc }}</td><td class="num">{{ log.rows_rejected|intc }}</td><td>{{ log.started_at|date:"j M, g:i a" }}</td></tr>
+    {% empty %}<tr><td colspan="6">{% include "dashboard/components/empty.html" with title="No workbook import has been recorded yet" %}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+
+<section class="card">
+  <header><div><h2>Transactions</h2><p>{{ total|intc }} match. Only one page is loaded at a time.</p></div>
+    <form class="filters" method="get">
+      <label>From<input type="date" name="date_from" value="{{ date_from }}"></label>
+      <label>To<input type="date" name="date_to" value="{{ date_to }}"></label>
+      <label>Types<select name="mode" data-autosubmit><option value="">All approved types</option><option value="onus"{% if onus_only %} selected{% endif %}>On-us only</option></select></label>
+      <button class="btn primary" type="submit">Apply</button></form></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>When</th><th>CSP</th><th>Type</th><th class="num">Amount</th><th>Pool direction</th><th>File</th></tr></thead><tbody>
+    {% for t in txn_rows %}<tr><td>{{ t.txn_datetime|date:"j M, g:i a" }}</td><td class="name"><a href="{% url 'dashboard:csp_detail' t.csp_id %}">{{ t.csp.name|default:t.csp_id }}</a><span class="sub mono">{{ t.csp_id }}</span></td><td>{{ t.txn_type }}</td><td class="num">{{ t.amount|inr }}</td><td>{{ t.direction }}</td><td class="small muted">{{ t.source_file|default:"—" }}</td></tr>
+    {% empty %}<tr><td colspan="6">{% include "dashboard/components/empty.html" with title="No transactions match this filter" %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Project map · Average Balance Tracker</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f7fb;
+      --panel: #ffffff;
+      --ink: #17243b;
+      --muted: #5f6f86;
+      --line: #dbe4ef;
+      --blue: #2563eb;
+      --blue-soft: #eaf1ff;
+      --green: #14804a;
+      --green-soft: #e7f7ee;
+      --amber: #a35c00;
+      --amber-soft: #fff3dc;
+      --violet: #6941c6;
+      --violet-soft: #f0eaff;
+      --shadow: 0 12px 30px #1a31500d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101827;
+        --panel: #172235;
+        --ink: #edf3ff;
+        --muted: #a2b0c5;
+        --line: #2d3d57;
+        --blue: #8caeff;
+        --blue-soft: #203452;
+        --green: #69daa0;
+        --green-soft: #16382d;
+        --amber: #ffd17d;
+        --amber-soft: #3a2d18;
+        --violet: #c4adff;
+        --violet-soft: #302649;
+        --shadow: 0 12px 30px #0003;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 system-ui, "Segoe UI", sans-serif; }
+    header { padding: 36px clamp(18px, 5vw, 72px) 28px; background: linear-gradient(125deg, var(--blue-soft), transparent 72%); }
+    h1 { margin: 0; font-size: clamp(28px, 4vw, 42px); letter-spacing: -.03em; }
+    header p { max-width: 860px; color: var(--muted); margin: 10px 0 0; font-size: 16px; }
+    main { max-width: 1500px; margin: auto; padding: 26px clamp(12px, 3vw, 44px) 56px; }
+    h2 { margin: 0 0 12px; font-size: 21px; letter-spacing: -.02em; }
+    h3 { margin: 0 0 7px; font-size: 16px; }
+    p { margin: 5px 0; }
+    .section { margin: 0 0 28px; }
+    .section-intro { color: var(--muted); margin: -6px 0 14px; }
+    .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 22px; align-items: stretch; }
+    .stage { position: relative; min-width: 0; padding: 17px; background: var(--panel); border: 1px solid var(--line); border-radius: 17px; box-shadow: var(--shadow); }
+    .stage:not(:last-child)::after { content: "→"; position: absolute; right: -21px; top: 50%; transform: translate(50%, -50%); z-index: 1; color: var(--blue); font-size: 23px; font-weight: 700; }
+    .step { width: 27px; height: 27px; display: grid; place-items: center; margin-bottom: 10px; border-radius: 50%; background: var(--blue-soft); color: var(--blue); font-weight: 750; }
+    .item { margin-top: 9px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--bg); font-size: 13px; }
+    .item strong { display: block; margin-bottom: 2px; font-size: 13px; }
+    .item span { color: var(--muted); }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .truth { border-color: color-mix(in srgb, var(--green) 55%, var(--line)); background: var(--green-soft); }
+    .truth strong { color: var(--green); }
+    .shadow { border-color: color-mix(in srgb, var(--amber) 60%, var(--line)); background: var(--amber-soft); }
+    .shadow strong { color: var(--amber); }
+    .ai { border-color: color-mix(in srgb, var(--violet) 55%, var(--line)); background: var(--violet-soft); }
+    .band { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .panel { padding: 19px; background: var(--panel); border: 1px solid var(--line); border-radius: 17px; box-shadow: var(--shadow); }
+    .agent-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+    .agent-card { position: relative; padding: 15px; background: var(--violet-soft); border: 1px solid color-mix(in srgb, var(--violet) 35%, var(--line)); border-radius: 14px; }
+    .agent-card:not(:last-child)::after { content: "→"; position: absolute; right: -18px; top: 50%; transform: translate(50%, -50%); z-index: 1; color: var(--violet); font-size: 20px; font-weight: 700; }
+    .list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .app { padding: 12px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+    .app strong { display: block; font: 650 13px ui-monospace, Consolas, monospace; margin-bottom: 4px; }
+    .app span { display: block; color: var(--muted); font-size: 13px; }
+    .note { border-left: 4px solid var(--green); background: var(--green-soft); border-radius: 0 12px 12px 0; padding: 13px 15px; }
+    .note b { color: var(--green); }
+    .badge { display: inline-block; margin-top: 8px; padding: 3px 8px; border-radius: 99px; background: var(--bg); color: var(--muted); font-size: 11px; }
+    footer { border-top: 1px solid var(--line); margin-top: 25px; padding-top: 16px; color: var(--muted); font-size: 12px; }
+    @media (max-width: 1050px) {
+      .flow { grid-template-columns: 1fr; gap: 14px; }
+      .stage:not(:last-child)::after { content: "↓"; right: 50%; top: auto; bottom: -19px; transform: translate(50%, 50%); }
+      .agent-flow { grid-template-columns: 1fr 1fr; }
+      .agent-card:nth-child(2)::after { content: "↓"; right: 50%; top: auto; bottom: -18px; transform: translate(50%, 50%); }
+      .agent-card:nth-child(2) { margin-bottom: 3px; }
+      .agent-card:nth-child(3)::after { content: "→"; }
+    }
+    @media (max-width: 650px) {
+      .band, .list, .agent-flow { grid-template-columns: 1fr; }
+      .agent-card:not(:last-child)::after { content: "↓"; right: 50%; top: auto; bottom: -19px; transform: translate(50%, 50%); }
+      .agent-card:nth-child(2)::after { content: "↓"; }
+      .agent-card:nth-child(3)::after { content: "↓"; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CSP Average Balance Tracker</h1>
+    <p>Project map: how source files and sheets become reported balance insights, shadow estimates, APIs, dashboards, and AI-assisted operations.</p>
+  </header>
+  <main>
+    <section class="section">
+      <h2>End-to-end data flow</h2>
+      <p class="section-intro">Follow the information from its source to the people and systems that use it.</p>
+      <div class="flow">
+        <article class="stage">
+          <div class="step">1</div><h3>Data sources</h3>
+          <div class="item"><strong>Calling Sheet</strong><span>Reported CSP balances and account counts</span></div>
+          <div class="item"><strong>Transaction workbook</strong><span>ONUS transaction activity</span></div>
+          <div class="item"><strong>PMJDY sheet</strong><span>New-account counts</span></div>
+          <div class="item"><strong>SBI pool statements</strong><span>Bank-side movement evidence</span></div>
+        </article>
+        <article class="stage">
+          <div class="step">2</div><h3>Ingestion checks</h3>
+          <div class="item"><strong>Validate</strong><span>File, sheet, columns, formats, required values</span></div>
+          <div class="item"><strong>Normalize</strong><span>CSP codes, dates, amounts, transaction types</span></div>
+          <div class="item"><strong>Deduplicate</strong><span>Hash and natural-key checks for safe reruns</span></div>
+          <div class="item"><strong>Audit failures</strong><span>Record invalid, partial, or conflicting input</span></div>
+        </article>
+        <article class="stage">
+          <div class="step">3</div><h3>Stored data</h3>
+          <div class="item truth"><strong>Reported facts</strong><span>CSPs, daily SBI balances, transactions, ingest history</span></div>
+          <div class="item"><strong>Bankflow facts</strong><span>Statements, reconciliation, CSP matches, movement</span></div>
+          <div class="item"><strong>AI records</strong><span>Tasks, findings, drafts, memory, references, audit</span></div>
+          <div class="item"><strong>Reporting marts</strong><span>dbt daily activity and monthly summaries</span></div>
+        </article>
+        <article class="stage">
+          <div class="step">4</div><h3>Business logic</h3>
+          <div class="item truth"><strong>Canonical calculations</strong><span>MAB, Rule #19 slabs, eligibility, incentive and comparisons</span></div>
+          <div class="item shadow"><strong>Shadow calculations</strong><span>Statement movement and daily balance estimates</span></div>
+          <div class="item"><strong>Validation</strong><span>Coverage, quality, trend and model evaluation</span></div>
+          <div class="item ai"><strong>AI context</strong><span>Verified facts plus approved memory and references</span></div>
+        </article>
+        <article class="stage">
+          <div class="step">5</div><h3>Ways people use it</h3>
+          <div class="item"><strong>Staff dashboard</strong><span>Readiness, CSP detail, comparisons, reports, operations</span></div>
+          <div class="item"><strong>External API</strong><span>Scoped API keys for server-to-server access</span></div>
+          <div class="item ai"><strong>AI Operations</strong><span>Investigations, explanations, and draft suggestions</span></div>
+          <div class="item"><strong>Admin and health</strong><span>Data administration and service status</span></div>
+        </article>
+      </div>
+    </section>
+
+    <div class="note section">
+      <b>Important:</b> Calling Sheet Avg Balance is the official reported value. Bankflow estimates and learning predictions are stored separately; they do not overwrite the official balance.
+    </div>
+
+    <section class="section panel">
+      <h2>AI Operations flow</h2>
+      <p class="section-intro">The agent can investigate and prepare a draft; a person remains responsible for approving an action.</p>
+      <div class="agent-flow">
+        <article class="agent-card"><h3>1 · Prepare context</h3><p>Fetch current facts from domain services; select approved memory and effective knowledge excerpts.</p></article>
+        <article class="agent-card"><h3>2 · Investigate</h3><p>Coordinator delegates to specialist agents for balance, transactions, risk, verification, and related work.</p></article>
+        <article class="agent-card"><h3>3 · Verify and guard</h3><p>Check evidence, tool permissions, candidate CSP, draft wording, and safety rules; record the decision.</p></article>
+        <article class="agent-card"><h3>4 · Human review</h3><p>Show findings and draft in the staff queue. The agent cannot send the message or change reported balances.</p></article>
+      </div>
+      <span class="badge">Knowledge search is lexical, not vector search</span>
+      <span class="badge">Model promotion is human-approved, not automatic</span>
+    </section>
+
+    <section class="section band">
+      <article class="panel">
+        <h2>Main project areas</h2>
+        <div class="list">
+          <div class="app"><strong><a href="../app/csp/rules.py">csp</a></strong><span>Official CSP and balance domain; Rule #19, projections, comparison services.</span></div>
+          <div class="app"><strong><a href="../app/ingestion/calling_sheet_ingest.py">ingestion</a></strong><span>Calling Sheet and workbook validation, parsing, and persistence.</span></div>
+          <div class="app"><strong><a href="../app/bankflow/estimates.py">bankflow</a></strong><span>Statement imports, flow classification, estimates, validation and corrections.</span></div>
+          <div class="app"><strong><a href="../app/learning/predictions.py">learning</a></strong><span>Prediction snapshots, outcomes, feedback, candidate evaluation and registry.</span></div>
+          <div class="app"><strong><a href="../app/api/v1/router.py">api</a></strong><span>API keys, scopes, request handling and versioned endpoints.</span></div>
+          <div class="app"><strong><a href="../app/dashboard/pages.py">dashboard</a></strong><span>Staff and viewer pages, operations views, charts and navigation.</span></div>
+          <div class="app"><strong><a href="../app/autopilot/agent.py">autopilot</a></strong><span>AI tasks, tools, memory, knowledge, guardrails, evaluation and governance.</span></div>
+          <div class="app"><strong><a href="../app/common/views.py">common</a></strong><span>Shared infrastructure such as readiness, health and cross-app helpers.</span></div>
+        </div>
+      </article>
+      <article class="panel">
+        <h2>Core rules to remember</h2>
+        <div class="item truth"><strong>Official balance stays authoritative</strong><span>Only the reported SBI value is the source of truth for actual Avg Balance.</span></div>
+        <div class="item"><strong>One shared calculation layer</strong><span>Dashboard and API use common domain services for balance and comparisons.</span></div>
+        <div class="item shadow"><strong>Estimates remain separate</strong><span>Statement-derived values are labeled shadow/evaluation data.</span></div>
+        <div class="item ai"><strong>AI output is bounded</strong><span>Verified evidence, approved context, registered tools, guardrails and human approval limit actions.</span></div>
+        <div class="item"><strong>Data gaps are explicit</strong><span>Missing, partial, stale, or conflicting data is surfaced instead of guessed.</span></div>
+      </article>
+    </section>
+
+    <footer>
+      This map describes application code and documented flows. Deployment schedules, applied migrations, and host-level HTTPS behavior depend on the target environment. For table-level detail, open <a href="DATABASE-SCHEMA.md">the database schema reference</a>; for the detailed logic inventory, open <a href="IMPLEMENTED-LOGIC-INVENTORY.md">the implemented logic list</a>.
+    </footer>
+  </main>
+</body>
+</html>

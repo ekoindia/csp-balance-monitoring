@@ -1,0 +1,49 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Incentive slabs · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <h1>Incentive slabs</h1>
+    <p class="lede">Where CSPs stand against the SBI Rule #19 slabs, who is close to the next slab and who is below the minimum. These are the production figures from the Calling Sheet; estimates are not used here.</p>
+  </div>
+  <div class="row">
+    <div class="seg" role="group" aria-label="Window"><a href="?window=7&mode={{ mode }}"{% if window_days == 7 %} aria-current="true"{% endif %}>7 days</a><a href="?window=30&mode={{ mode }}"{% if window_days == 30 %} aria-current="true"{% endif %}>30 days</a><a href="?window=60&mode={{ mode }}"{% if window_days == 60 %} aria-current="true"{% endif %}>60 days</a></div>
+    <div class="seg" role="group" aria-label="Transaction types"><a href="?window={{ window_days }}&mode=overall"{% if mode == "overall" %} aria-current="true"{% endif %}>All approved types</a><a href="?window={{ window_days }}&mode=onus"{% if mode == "onus" %} aria-current="true"{% endif %}>On-us only</a></div>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<section class="grid g4" aria-label="Key figures">
+  {% include "dashboard/components/stat.html" with label="CSPs with a monthly figure" value=overview.csp_with_data|intc hint="Tracked CSPs that have a production monthly figure." %}
+  {% include "dashboard/components/stat.html" with label="At or below the minimum (NIL)" value=overview.in_nil_count|intc hint="Not earning an incentive this month." %}
+  {% include "dashboard/components/stat.html" with label="Moved to a higher slab today" value=slab_upgrades|intc hint="Compared with yesterday." %}
+  {% include "dashboard/components/stat.html" with label="Moved to a lower slab today" value=slab_downgrades|intc hint="Compared with yesterday." %}
+</section>
+
+<section class="card"><header><div><h2>Network average balance</h2><p>Average per account across reporting CSPs, {{ window_hint }}.</p></div></header>
+  <div class="body">{{ charts.network|json_script:"chart-network" }}{% include "dashboard/components/chart.html" with id="chart-network" %}</div></section>
+
+<section class="card"><header><div><h2>By slab</h2><p>Today, {{ mode }} view. Averages are per account.</p></div></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>Slab</th><th class="num">CSPs</th><th class="num">Average balance</th><th class="num">Average change</th><th class="num">Growing</th><th class="num">Declining</th></tr></thead><tbody>
+    {% for s in slab_summaries %}<tr><td><b>{{ s.slab }}</b></td><td class="num">{{ s.count|intc }}</td><td class="num">{{ s.avg_balance|inr }}</td><td class="num">{{ s.avg_pct_change|pct1 }}</td><td class="num">{{ s.growing_count|intc }}</td><td class="num">{{ s.declining_count|intc }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <footer>NIL: up to ₹2,500 or under 200 accounts. S1 to S4 are the incentive bands. Average month-on-month change across CSPs: {{ avg_mom_pct|pct1 }}.</footer></section>
+
+<section class="grid g2">
+  <div class="card"><header><div><h2>Close to the next slab</h2><p>{{ near_slab_hint }}.</p></div></header>
+    <div class="body flush table-wrap">{% if near_next_slab %}<table class="t"><thead><tr><th>CSP</th><th>Slab</th><th class="num">Needed per account</th></tr></thead><tbody>
+      {% for r in near_next_slab %}<tr><td class="name"><a href="{% url 'dashboard:csp_detail' r.csp_code %}">{{ r.csp_name }}</a><span class="sub mono">{{ r.csp_code }}</span></td><td>{{ r.current_slab }}</td><td class="num">{{ r.gap_to_next_slab|inr }}</td></tr>{% endfor %}
+    </tbody></table>{% else %}{% include "dashboard/components/empty.html" with title="No CSP is this close today" %}{% endif %}</div></div>
+  <div class="card"><header><div><h2>Below the minimum</h2><p>In the NIL slab today.</p></div></header>
+    <div class="body flush table-wrap">{% if below_minimum %}<table class="t"><thead><tr><th>CSP</th><th class="num">Month to date</th><th class="num">Needed per account</th></tr></thead><tbody>
+      {% for r in below_minimum %}<tr><td class="name"><a href="{% url 'dashboard:csp_detail' r.csp_code %}">{{ r.csp_name }}</a><span class="sub mono">{{ r.csp_code }}</span></td><td class="num">{{ r.mtd_avg_so_far|inr }}</td><td class="num">{{ r.gap_to_min|inr }}</td></tr>{% endfor %}
+    </tbody></table>{% else %}{% include "dashboard/components/empty.html" with title="No CSP is below the minimum today" %}{% endif %}</div></div>
+</section>
+
+<section class="grid g2">
+  <div class="card"><header><div><h2>Largest increases today</h2></div></header>
+    <div class="body flush table-wrap">{% if largest_increases %}<table class="t"><tbody>{% for r in largest_increases %}<tr><td class="name"><a href="{% url 'dashboard:csp_detail' r.csp_code %}">{{ r.csp_name }}</a></td><td class="num">{{ r.abs_change|signed_inr }}</td><td class="num">{{ r.pct_change|pct1 }}</td></tr>{% endfor %}</tbody></table>{% else %}{% include "dashboard/components/empty.html" with title="No comparison available yet" text="Two days of readings are needed." %}{% endif %}</div></div>
+  <div class="card"><header><div><h2>Largest decreases today</h2></div></header>
+    <div class="body flush table-wrap">{% if largest_decreases %}<table class="t"><tbody>{% for r in largest_decreases %}<tr><td class="name"><a href="{% url 'dashboard:csp_detail' r.csp_code %}">{{ r.csp_name }}</a></td><td class="num">{{ r.abs_change|signed_inr }}</td><td class="num">{{ r.pct_change|pct1 }}</td></tr>{% endfor %}</tbody></table>{% else %}{% include "dashboard/components/empty.html" with title="No comparison available yet" text="Two days of readings are needed." %}{% endif %}</div></div>
+</section>
+{% endblock %}

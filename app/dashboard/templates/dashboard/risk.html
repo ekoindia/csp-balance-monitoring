@@ -1,0 +1,21 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Risk · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div><h1>Risk</h1>
+  <p class="lede">CSPs flagged today against yesterday: a sharp fall, a lower slab, or a balance close to the eligibility minimum. Each flag names its exact reason; there is no hidden score. Based on SBI-reported production balances.</p></div>
+  <div class="seg" role="group" aria-label="Mode"><a href="?mode=overall"{% if mode == "overall" %} aria-current="true"{% endif %}>All approved types</a><a href="?mode=onus"{% if mode == "onus" %} aria-current="true"{% endif %}>On-us only</a></div></div>
+{% endblock %}
+{% block content %}
+<section class="grid g2">
+  {% include "dashboard/components/stat.html" with label="Flagged today" value=total_flagged|intc hint="Each flag lists its reason below." %}
+  {% include "dashboard/components/stat.html" with label="CSPs compared" value=total_csps|intc hint="Today against yesterday." %}
+</section>
+<section class="card"><header><div><h2>At-risk CSPs</h2></div></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>CSP</th><th>Why flagged</th><th class="num">Balance per account</th><th>Movement</th><th>Slab</th></tr></thead><tbody>
+    {% for r in rows %}
+    <tr><td class="name"><a href="{% url 'dashboard:csp_detail' r.csp_code %}"><b>{{ r.csp_name }}</b></a><span class="sub mono">{{ r.csp_code }}</span></td>
+      <td>{% for reason in r.reasons %}<span class="badge warn" style="margin:0 4px 4px 0">{{ reason }}</span>{% endfor %}</td>
+      <td class="num">{{ r.comparison.current_value|inr }}</td><td>{{ r.comparison.movement|default:"—"|cut:"_" }}</td><td>{{ r.comparison.current_slab|default:"—" }}</td></tr>
+    {% empty %}<tr><td colspan="5">{% include "dashboard/components/empty.html" with title="No CSPs flagged" text="Nothing shows a sharp fall, a lower slab or a near-minimum balance today. Check again after the next data refresh." %}</td></tr>{% endfor %}
+  </tbody></table></div></section>
+{% endblock %}

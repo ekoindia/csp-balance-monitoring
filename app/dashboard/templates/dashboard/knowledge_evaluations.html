@@ -1,0 +1,36 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Knowledge evaluations · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / <a href="{% url 'dashboard:knowledge_base' %}">Knowledge base</a> / Evaluations</div>
+  <h1>Knowledge retrieval evaluations</h1>
+  <p class="lede">Check whether the search returns the approved source documents staff label as relevant. Evaluation runs are repeatable and do not call the language model.</p>
+</div><div class="row"><a class="btn sm" href="{% url 'dashboard:knowledge_base' %}">Knowledge base</a><a class="btn sm" href="{% url 'dashboard:agent_quality' %}">Assistant quality</a></div></div>
+{% endblock %}
+{% block content %}
+<section class="card"><header><div><h2>Run the labeled cases</h2><p>Each case checks distinct documents in the top results. Recall is the share of expected documents found; precision is relevant results divided by the selected top‑K.</p></div></header>
+  <div class="body stack">
+    <form method="post">{% csrf_token %}<button class="btn primary" type="submit" name="action" value="run_evaluations" {% if not cases %}disabled{% endif %}>Run evaluations ({{ cases|length }} cases)</button></form>
+    {% if latest_run %}<dl class="kv"><dt>Latest run</dt><dd>#{{ latest_run.id }} · {{ latest_run.started_at|date:"M j, Y g:i a" }} · {{ latest_run.get_status_display }}</dd><dt>Cases passing</dt><dd>{{ latest_run.passed_count }} / {{ latest_run.case_count }}</dd><dt>Mean precision@K</dt><dd>{{ latest_run.mean_precision|pct0|default:"—" }}</dd><dt>Mean recall</dt><dd>{{ latest_run.mean_recall|pct0|default:"—" }}</dd><dt>Mean F1</dt><dd>{{ latest_run.mean_f1|pct0|default:"—" }}</dd></dl>{% endif %}
+  </div>
+</section>
+
+<section class="card"><header><div><h2>Add a labeled case</h2><p>Use an actual question someone may ask and select the currently approved documents that should answer it. A relevant label is a human judgment.</p></div></header>
+  <div class="body"><form method="post" class="stack">{% csrf_token %}<input type="hidden" name="action" value="add_case">{{ form.non_field_errors }}
+    <div class="grid g2">{{ form.title.as_field_group }}{{ form.query.as_field_group }}{{ form.category.as_field_group }}{{ form.top_k.as_field_group }}</div>
+    <div>{{ form.expected_documents.as_field_group }}</div><div>{{ form.notes.as_field_group }}</div>
+    <button class="btn primary" type="submit">Save evaluation case</button>
+  </form></div>
+</section>
+
+<section class="card"><header><div><h2>Active cases</h2><p>{{ cases|length }} labeled retrieval queries.</p></div></header>
+  <div class="body">{% if cases %}<div class="table-wrap"><table class="t"><thead><tr><th>Case</th><th>Search query</th><th>Category</th><th>Expected sources</th><th>Top‑K</th></tr></thead><tbody>{% for case in cases %}<tr><td><b>{{ case.title }}</b>{% if case.notes %}<div class="small muted">{{ case.notes }}</div>{% endif %}</td><td>{{ case.query }}</td><td>{{ case.get_category_display|default:"Any" }}</td><td>{% for doc in case.expected_documents.all %}{{ doc.title }}{% if not forloop.last %}, {% endif %}{% endfor %}</td><td>{{ case.top_k }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="muted">Add a labeled case to get a measured precision and recall score.</p>{% endif %}</div>
+</section>
+
+{% for run in runs %}<section class="card"><header><div><h2>Run #{{ run.id }} · {{ run.started_at|date:"M j, Y g:i a" }}</h2><p>{{ run.get_status_display }} · {{ run.passed_count }} of {{ run.case_count }} cases found all expected sources</p></div></header>
+  <div class="body"><dl class="kv"><dt>Mean precision@K</dt><dd>{{ run.mean_precision|pct0|default:"—" }}</dd><dt>Mean recall</dt><dd>{{ run.mean_recall|pct0|default:"—" }}</dd><dt>Mean F1</dt><dd>{{ run.mean_f1|pct0|default:"—" }}</dd></dl>
+    {% if run.error %}<p class="small">{{ run.error }}</p>{% endif %}
+    {% if run.results.all %}<div class="table-wrap"><table class="t"><thead><tr><th>Case</th><th>Precision@K</th><th>Recall</th><th>F1</th><th>Result</th><th>Expected sources</th><th>Retrieved sources</th></tr></thead><tbody>{% for result in run.results.all %}<tr><td><b>{{ result.case_title }}</b><div class="small muted">{{ result.query }}</div></td><td>{{ result.precision|pct0 }}</td><td>{{ result.recall|pct0 }}</td><td>{{ result.f1|pct0 }}</td><td>{% if result.passed %}All expected sources found{% else %}Needs review{% endif %}{% if result.error %}<div class="small">{{ result.error }}</div>{% endif %}</td><td>{% for source in result.expected_sources %}<div>{{ source.title }} · {{ source.version_label }}<div class="small muted">{{ source.source }}{% if source.source_reference %} · {{ source.source_reference }}{% endif %}</div></div>{% empty %}<span class="muted">No labels.</span>{% endfor %}</td><td>{% for source in result.retrieved_documents %}<div>{{ source.title }}{% if source.version %} · {{ source.version }}{% endif %}{% if source.heading %} · {{ source.heading }}{% endif %}{% if source.page_number %}, p. {{ source.page_number }}{% endif %}<div class="small muted">{{ source.excerpt|truncatechars:180 }}</div></div>{% empty %}<span class="muted">No documents returned.</span>{% endfor %}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+  </div>
+</section>{% endfor %}
+{% endblock %}

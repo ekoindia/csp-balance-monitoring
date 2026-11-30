@@ -1,0 +1,95 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}CSP balances · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <h1>CSP balances</h1>
+    <p class="lede">Every CSP on the roster with its SBI-reported average balance, our estimate and how far that estimate can be trusted. All averages are per account.</p>
+  </div>
+  <div class="seg" role="group" aria-label="View">
+    <a href="?"{% if view == "balances" %} aria-current="true"{% endif %}>Balances and estimates</a>
+    <a href="?view=day"{% if view == "day" %} aria-current="true"{% endif %}>Today vs yesterday</a>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+{% if view == "day" %}
+<section class="card">
+  <div class="body">
+    <form class="filters" method="get" role="search"><input type="hidden" name="view" value="day">
+      <label>Find a CSP<input type="search" name="q" value="{{ q }}" placeholder="Name or code" style="min-width:240px"></label>
+      <label>Sort by<select name="sort" data-autosubmit>{% for k, v in sorts.items %}<option value="{{ k }}"{% if k == sort %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+      <label>Order<select name="order" data-autosubmit><option value="desc"{% if order == "desc" %} selected{% endif %}>Highest first</option><option value="asc"{% if order == "asc" %} selected{% endif %}>Lowest first</option></select></label>
+      <button class="btn primary" type="submit">Apply</button>
+    </form>
+    <p class="small muted" style="margin-top:10px">{{ total|intc }} CSPs. Today is {{ meta.today|date:"D j M" }} and yesterday {{ meta.yesterday|date:"D j M" }}. A dash means no figure is stored for that day. {% if meta.money_note %}{{ meta.money_note }}{% endif %}</p>
+  </div>
+  {% if rows %}
+  <div class="table-wrap"><table class="t">
+    <thead><tr><th>CSP</th><th class="num">Accounts</th><th class="num">New accounts (day)</th><th class="num">Withdrawn</th><th class="num">Deposited</th><th class="num">Deposits minus withdrawals</th><th class="num">SBI-reported average</th><th class="num">Our estimate</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr data-csp="{{ r.csp_code }}">
+      <td class="name"><a href="{% url 'dashboard:csp_detail' r.csp_code %}"><b>{{ r.name|default:r.csp_code }}</b></a><span class="sub mono">{{ r.csp_code }}</span></td>
+      <td class="num">{{ r.accounts_today|intc }}<span class="sub">yesterday {{ r.accounts_yesterday|intc }}{% if r.accounts_change is not None %} ({{ r.accounts_change|signed }}){% endif %}</span></td>
+      <td class="num">{{ r.new_day_today|intc }}<span class="sub">yesterday {{ r.new_day_yesterday|intc }}</span></td>
+      <td class="num">{{ r.withdrawals_today|inr }}<span class="sub">yesterday {{ r.withdrawals_yesterday|inr }}</span></td>
+      <td class="num">{{ r.deposits_today|inr }}<span class="sub">yesterday {{ r.deposits_yesterday|inr }}</span></td>
+      <td class="num">{{ r.net_today|signed_inr }}<span class="sub">yesterday {{ r.net_yesterday|signed_inr }}</span></td>
+      <td class="num">{{ r.observed_today|inr }}<span class="sub">yesterday {{ r.observed_yesterday|inr }}</span></td>
+      <td class="num">{% if r.estimate_today is not None %}{{ r.estimate_today|inr }}{% else %}&mdash;{% endif %}<span class="sub">{{ r.estimate_status|est_label }}</span></td>
+    </tr>
+    {% endfor %}
+    </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+  {% else %}
+  {% include "dashboard/components/empty.html" with title="No CSP matches" text="Try a different name or code." href="?view=day" go="Clear search" %}
+  {% endif %}
+</section>
+<p class="small muted">Money for today is "so far" until its statement is proven complete, so it is not a like-for-like comparison with yesterday. Only eligible withdrawals and deposits, matched exactly to a CSP, are counted.</p>
+
+{% else %}
+<section class="card">
+  <div class="body">
+    <form class="filters" method="get" role="search">
+      <label>Find a CSP<input type="search" name="q" value="{{ q }}" placeholder="Name or code" style="min-width:240px"></label>
+      <label>Show<select name="show" data-autosubmit>{% for k, v in filters.items %}<option value="{{ k }}"{% if k == show %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+      <label>Sort by<select name="sort" data-autosubmit>{% for k, v in sorts.items %}<option value="{{ k }}"{% if k == sort %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+      <label>Order<select name="order" data-autosubmit><option value="asc"{% if order == "asc" %} selected{% endif %}>Lowest first</option><option value="desc"{% if order == "desc" %} selected{% endif %}>Highest first</option></select></label>
+      <button class="btn primary" type="submit">Apply</button>
+      {% if q or show != "all" %}<a class="btn" href="?">Clear</a>{% endif %}
+    </form>
+    <p class="small muted" style="margin-top:10px">{{ total|intc }} of {{ all_total|intc }} CSPs shown &middot; {{ counts.review|intc }} need review &middot; {{ counts.reliable|intc }} reliable estimate{{ counts.reliable|pluralize }} &middot; {{ counts.provisional|intc }} provisional &middot; {{ counts.none|intc }} with no estimate.</p>
+  </div>
+  {% if rows %}
+  <div class="table-wrap"><table class="t">
+    <caption class="sr">CSPs with SBI-reported and estimated average balance per account</caption>
+    <thead><tr>
+      <th scope="col">CSP</th><th scope="col" class="num">Accounts</th><th scope="col" class="num">SBI-reported average</th>
+      <th scope="col" class="num">Our estimate</th><th scope="col" class="num">Today vs yesterday</th>
+      <th scope="col" class="num">Month to date</th><th scope="col" class="num">Month-end projection</th>
+      <th scope="col">Data status</th><th scope="col" class="num">Review</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td class="name"><a href="{% url 'dashboard:csp_detail' r.code %}"><b>{{ r.name|default:r.code }}</b></a><span class="sub mono">{{ r.code }}</span></td>
+      <td class="num">{% if r.accounts %}{{ r.accounts|intc }}{% else %}<span class="badge bad">{% include "dashboard/_icon.html" with name="bad" %}Missing</span>{% endif %}
+        {% if r.accounts_stale and r.accounts %}<span class="sub" title="The account count has not been read recently">{% if r.accounts_age is None %}never read{% else %}read {{ r.accounts_age|ago_days }}{% endif %}</span>{% endif %}</td>
+      <td class="num">{{ r.sbi_avg|inr }}{% if r.sbi_date %}<span class="sub">as of {{ r.sbi_date|date:"j M" }}</span>{% endif %}</td>
+      <td class="num">{% if r.est is not None %}{{ r.est|inr }}{% else %}&mdash;{% endif %}<span class="sub">{{ r.status|est_label }}</span></td>
+      <td class="num">{% if r.move_pct is None %}<span class="muted">No comparison</span>{% else %}{{ r.move_pct|pct1 }}<span class="sub">{{ r.move_abs|signed_inr }}</span>{% endif %}</td>
+      <td class="num">{% if r.mtd is not None %}{{ r.mtd|inr }}<span class="sub">{{ r.days_counted }} days</span>{% else %}&mdash;{% endif %}</td>
+      <td class="num">{% if r.projected is not None %}{{ r.projected|inr }}{% else %}&mdash;{% endif %}</td>
+      <td>{% if r.status == "VALIDATED" %}{% include "dashboard/components/badge.html" with tone="ok" text="Reliable" %}{% elif r.status == "UNAVAILABLE" or r.status == "NOT_COMPUTED" %}{% include "dashboard/components/badge.html" with tone="" text="No estimate" %}{% else %}{% include "dashboard/components/badge.html" with tone="shadow" text="Provisional" %}{% endif %}</td>
+      <td class="num">{% if r.review_items %}<a href="{% url 'dashboard:csp_detail' r.code %}#review">{% include "dashboard/components/badge.html" with tone="warn" text=r.review_items %}</a>{% else %}<span class="muted">&mdash;</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+  {% else %}
+  {% include "dashboard/components/empty.html" with title="No CSP matches" text="Try a different name or code, or clear the filters." href="?" go="Clear filters" %}
+  {% endif %}
+</section>
+<p class="small muted">Provisional means the estimate has not been checked against SBI refreshes: it is the SBI-reported value plus eligible bank movement since. A dash means no figure exists. Production balances, slabs and incentives are unaffected by anything on this page.</p>
+{% endif %}
+{% endblock %}

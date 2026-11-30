@@ -1,0 +1,33 @@
+{% extends "dashboard/base.html" %}
+{% block title %}AI overview · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="{% url 'dashboard:more' %}">More tools</a> / AI assistant</div>
+  <h1>AI overview</h1>
+  <p class="lede">One place to manage the assistant’s saved notes, reference documents, safety checks and approval rules.</p>
+</div><div class="row"><a class="btn sm" href="{% url 'dashboard:ai_operations' %}">Assistant progress</a><a class="btn sm" href="{% url 'dashboard:agent_governance' %}">AI rules</a></div></div>
+{% endblock %}
+{% block content %}
+<div class="callout info"><div><b>How it works:</b> the assistant uses approved notes and documents together with current CSP information. Its suggestions are checked and kept for a person to review. The rules below show what it may use and where approval is needed.</div></div>
+
+<section class="grid g3" aria-label="AI assistant settings">
+  {% for module in modules %}
+  <article class="card">
+    <header><div><h2>{{ module.title }}</h2><p>{{ module.count }} {{ module.unit }}</p></div></header>
+    <div class="body stack">
+      <p>{{ module.description }}</p>
+      <a class="btn sm" href="{% url module.url %}">Open {{ module.title|lower }}</a>
+    </div>
+  </article>
+  {% endfor %}
+</section>
+
+<section class="grid g2">
+  <article class="card"><header><div><h2>Latest assistant work</h2><p>Review what the assistant was asked and what information it used.</p></div></header>
+    <div class="body">{% if latest_task %}<b>Work item #{{ latest_task.id }} · {{ latest_task.get_status_display }}</b><p>{{ latest_task.description }}</p><p class="small muted">Started {{ latest_task.created_at|date:"M j, Y · g:i a" }} · <a href="{% url 'dashboard:ai_operations' %}">Review assistant work</a></p>{% else %}<p class="muted">No assistant work has been recorded yet.</p>{% endif %}</div>
+  </article>
+  <article class="card"><header><div><h2>Latest search check</h2><p>Checks whether the assistant finds the right documents.</p></div></header>
+    <div class="body">{% if latest_eval %}<b>Check #{{ latest_eval.id }} · {{ latest_eval.get_status_display }}</b><p>{{ latest_eval.passed_count }} of {{ latest_eval.case_count }} checks passed{% if latest_eval.mean_f1 != None %} · score {{ latest_eval.mean_f1|floatformat:2 }}{% endif %}</p><p class="small muted">Started {{ latest_eval.started_at|date:"M j, Y · g:i a" }} · <a href="{% url 'dashboard:knowledge_evaluations' %}">See previous checks</a></p>{% else %}<p class="muted">No document search checks have been set up yet.</p><a class="btn sm" href="{% url 'dashboard:knowledge_evaluations' %}">Set up search checks</a>{% endif %}</div>
+  </article>
+</section>
+{% endblock %}

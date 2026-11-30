@@ -1,0 +1,17 @@
+{% extends "dashboard/base.html" %}
+{% block title %}Agent tools · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / Assistants</div>
+  <h1>Agent tools</h1>
+  <p class="lede">The registered capabilities agents can use, who may use them, what each one can change, and how often it ran in the last {{ days }} days.</p>
+</div><div class="row"><a class="btn sm" href="{% url 'dashboard:agent_monitoring' %}">Assistant monitoring</a><a class="btn sm" href="{% url 'dashboard:ai_operations' %}">AI operations</a></div></div>
+{% endblock %}
+{% block content %}
+<div class="callout info"><div>Permissions are enforced by the tool registry each time an agent calls a tool. Read-only agents do not receive action tools. Draft creation is the only tool here that writes a CSP-facing record, and it still requires human approval before anyone sends it.</div></div>
+<section class="card"><header><div><h2>Registered capabilities</h2><p>{{ tools|length }} tools in the enforced registry.</p></div></header>
+  <div class="body table-wrap"><table class="t"><thead><tr><th>Tool</th><th>Purpose and source</th><th>Permitted agents</th><th>Access</th><th>Effect</th><th>Human approval</th><th>Calls · {{ days }} days</th></tr></thead><tbody>
+    {% for tool in tools %}<tr><td><b>{{ tool.label }}</b><div class="small muted mono">{{ tool.name }}</div></td><td>{{ tool.description }}<div class="small muted">Source: {{ tool.data_source }}</div>{% if tool.parameters %}<div class="small muted">Inputs: {% for param in tool.parameters %}{{ param.name }}{% if param.required %} (required){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}</div>{% endif %}</td><td>{% for agent in tool.allowed_agents %}<div>{{ agent|cut:"_"|title }}</div>{% empty %}<span class="muted">No agent</span>{% endfor %}</td><td>{{ tool.access|title }}</td><td>{{ tool.effect }}</td><td>{% if tool.human_approval %}Required{% else %}No external action{% endif %}</td><td>{{ tool.calls_30d }}{% if tool.failures_30d %}<div class="small">{{ tool.failures_30d }} failed</div>{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

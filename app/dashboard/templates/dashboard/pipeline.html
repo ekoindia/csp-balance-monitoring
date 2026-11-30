@@ -1,0 +1,75 @@
+{% extends "dashboard/base.html" %}{% load static %}
+{% block title %}Live pipeline · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / Live pipeline</div>
+  <h1>Live pipeline</h1>
+  <p class="lede">Where each job is right now, read straight from the database and cache as it is shown. Nothing here is simulated. Staff only.</p></div>
+  <div class="row">
+    <div class="seg" role="group" aria-label="View"><button type="button" id="pl-mode-live" aria-pressed="true">Live</button><button type="button" id="pl-mode-history" aria-pressed="false">History</button></div>
+    <span class="fresh warn" id="pl-connection"><i class="dot"></i><span id="pl-connection-text">Connecting&hellip;</span></span>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<section class="grid g4" aria-label="Today">
+  <div class="card stat"><div class="label"><span>CSPs processed today</span></div><div class="value" id="pl-counter-csps">&mdash;</div></div>
+  <div class="card stat"><div class="label"><span>Transactions today</span></div><div class="value" id="pl-counter-txns">&mdash;</div></div>
+  <div class="card stat"><div class="label"><span>Snapshots today</span></div><div class="value" id="pl-counter-snapshots">&mdash;</div></div>
+  <div class="card stat"><div class="label"><span>Active / queued jobs</span></div><div class="value" id="pl-counter-jobs">&mdash;</div></div>
+  <div class="card stat"><div class="label"><span>Failed today</span></div><div class="value" id="pl-counter-failed">&mdash;</div></div>
+  <div class="card stat"><div class="label"><span>AI findings today</span></div><div class="value" id="pl-counter-findings">&mdash;</div></div>
+  <div class="card stat"><div class="label"><span>Waiting for approval</span></div><div class="value" id="pl-counter-approvals">&mdash;</div></div>
+  <div class="card stat"><div class="label"><span>CSPs in total</span></div><div class="value" id="pl-counter-total-csps">&mdash;</div></div>
+</section>
+
+<div id="pl-approval-banner" hidden>{% include "dashboard/components/callout.html" with tone="warn" title="Paused for a person. " text="Some actions are waiting for approval." %}
+  <p class="small" style="margin-top:6px"><a href="{% url 'dashboard:approvals' %}">Open approvals</a> &middot; <span id="pl-approval-banner-text"></span></p></div>
+
+<section class="card" id="pipeline-diagram">
+  <header><div><h2>Jobs</h2><p>In the order data flows. Select a job for its recent runs. <span id="pl-generated-at"></span></p></div></header>
+  <div class="body stack">
+    {% for group, nodes in groups %}
+    <div><h3 class="small muted" style="margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em">{{ group }}</h3>
+      <div class="nodes">
+        {% for key, label in nodes %}
+        <button type="button" class="node" data-node="{{ key }}">
+          <span class="node-top"><b class="pl-node-label">{{ label }}</b><span class="badge pl-status-badge"><span class="pl-status-text">Idle</span></span></span>
+          <span class="node-meta pl-node-meta small muted"></span>
+        </button>
+        {% endfor %}
+      </div></div>
+    {% endfor %}
+    <p class="small muted">Verification outcomes for each finding are on <a href="{% url 'dashboard:verification' %}">Verification</a>. The assistants run on their own daily schedule, separate from the data feeds.</p>
+  </div>
+</section>
+
+<section class="grid g2">
+  <div class="card"><header><div><h2>Current operation</h2><p>What the system is doing right now.</p></div></header><div class="body" id="pl-current-operation"><p class="muted">Connecting to the live stream&hellip;</p></div></div>
+  <div class="card"><header><div><h2>Live activity</h2><p>Real events, newest first.</p></div></header><div class="body"><ul class="timeline" id="pl-timeline"></ul></div></div>
+</section>
+
+<section class="card" id="pl-history-panel" hidden>
+  <header><div><h2>Execution history</h2></div></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>When</th><th>Job</th><th>Status</th><th class="num">Duration</th><th>Detail</th></tr></thead><tbody id="pl-history-rows"></tbody></table></div>
+  <div class="pager"><span id="pl-history-page-label"></span><span class="btns"><button type="button" class="btn sm" id="pl-history-prev">&larr; Previous</button><button type="button" class="btn sm" id="pl-history-next">Next &rarr;</button></span></div>
+</section>
+
+<dialog id="pl-dialog" class="dialog" aria-labelledby="pl-dialog-title">
+  <div class="row between" style="margin-bottom:10px"><h2 id="pl-dialog-title" style="font-size:16px"></h2><button type="button" class="btn sm" id="pl-dialog-close">Close</button></div>
+  <div id="pl-dialog-body"></div>
+</dialog>
+
+{{ initial_snapshot|json_script:"pipeline-initial-snapshot" }}
+{{ initial_timeline|json_script:"pipeline-initial-timeline" }}
+{% endblock %}
+{% block scripts %}
+<script>
+  window.PIPELINE_URLS = {
+    events: "{% url 'dashboard:pipeline_events' %}",
+    history: "{% url 'dashboard:pipeline_history' %}",
+    nodeDetail: "{% url 'dashboard:pipeline_node_detail' node_key='__NODE__' %}"
+  };
+</script>
+<script src="{% static 'dashboard/pipeline.js' %}"></script>
+{% endblock %}

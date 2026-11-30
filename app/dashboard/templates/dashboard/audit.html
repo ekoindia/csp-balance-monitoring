@@ -1,0 +1,28 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Audit trail · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <div class="crumbs"><a href="{% url 'dashboard:more' %}">Operations</a> / Audit trail</div>
+    <h1>Audit trail</h1>
+    <p class="lede">Every data run with its outcome, from the ingestion log. It records what the pipeline did, not who clicked what. Assistant history is under <a href="{% url 'dashboard:agent_findings' %}">Review</a>.</p>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="body">
+    <form class="filters" method="get">
+      <label>Source<select name="source" data-autosubmit><option value="">All</option>{% for s in sources %}<option value="{{ s }}"{% if source_filter == s %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+      <label>Status<select name="status" data-autosubmit><option value="">All</option>{% for value, label in status_choices %}<option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    </form>
+    <p class="small muted" style="margin-top:8px">{{ total|intc }} runs match.</p>
+  </div>
+  <div class="table-wrap"><table class="t"><thead><tr><th>Started</th><th>Source</th><th>File</th><th>Status</th><th class="num">Read</th><th class="num">Valid</th><th class="num">Rejected</th><th class="num">Upserted</th><th>Detail</th></tr></thead><tbody>
+    {% for log in rows %}<tr><td>{{ log.started_at|date:"j M, g:i a" }}</td><td>{{ log.source }}</td><td class="small">{{ log.file_name|default:log.external_ref|default:"—" }}</td><td>{% include "dashboard/components/badge.html" with tone=log.status|state_tone text=log.get_status_display %}</td>
+      <td class="num">{{ log.rows_read|intc }}</td><td class="num">{{ log.rows_valid|intc }}</td><td class="num">{{ log.rows_rejected|intc }}</td><td class="num">{{ log.rows_upserted|intc }}</td><td class="small muted">{{ log.error_summary|default:"—"|truncatechars:70 }}</td></tr>
+    {% empty %}<tr><td colspan="9">{% include "dashboard/components/empty.html" with title="No data runs recorded yet" text="Each import writes a row here once it runs." %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include "dashboard/components/pager.html" %}
+</section>
+{% endblock %}

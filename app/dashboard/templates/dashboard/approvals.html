@@ -1,0 +1,29 @@
+{% extends "dashboard/base.html" %}{% load fmt %}
+{% block title %}Approvals · CSP Balance Intelligence{% endblock %}
+{% block header %}
+<div class="page-head">
+  <div>
+    <h1>Approvals</h1>
+    <p class="lede">Everything waiting for a person's decision. Approving a draft never sends it and never changes a figure.</p>
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<section class="card"><header><div><h2>Message drafts</h2><p>{{ pending_drafts|length }} waiting. Same approve and reject as on Draft messages.</p></div></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>CSP</th><th>Message</th><th>Drafted</th><th>Decision</th></tr></thead><tbody>
+    {% for m in pending_drafts %}
+    <tr><td class="name"><a href="{% url 'dashboard:csp_detail' m.csp.csp_code %}">{{ m.csp.name|default:m.csp.csp_code }}</a><span class="sub mono">{{ m.csp.csp_code }}</span></td>
+      <td style="max-width:440px">{{ m.text }}<span class="sub">{{ m.get_channel_display }}</span></td><td>{{ m.generated_at|date:"j M, g:i a" }}</td>
+      <td><div class="row">
+        <form method="post">{% csrf_token %}<input type="hidden" name="message_id" value="{{ m.id }}"><button type="submit" name="action" value="approve" class="btn sm primary">Approve</button></form>
+        <form method="post">{% csrf_token %}<input type="hidden" name="message_id" value="{{ m.id }}"><button type="submit" name="action" value="reject" class="btn sm danger">Reject</button></form></div></td></tr>
+    {% empty %}<tr><td colspan="4">{% include "dashboard/components/empty.html" with title="Nothing waiting on you" text="No message drafts are pending approval." %}</td></tr>{% endfor %}
+  </tbody></table></div></section>
+
+<section class="card"><header><div><h2>Other proposed actions</h2><p>Inspection only: there is no approve or reject control for these types yet.</p></div></header>
+  <div class="body flush table-wrap"><table class="t"><thead><tr><th>When</th><th>CSP</th><th>Type</th><th>Description</th></tr></thead><tbody>
+    {% for a in other_pending_actions %}
+    <tr><td>{{ a.created_at|date:"j M, g:i a" }}</td><td>{% if a.csp %}<a href="{% url 'dashboard:csp_detail' a.csp_id %}">{{ a.csp.name|default:a.csp_id }}</a>{% else %}<span class="muted">Network-wide</span>{% endif %}</td><td>{{ a.get_action_type_display }}</td><td class="small">{{ a.description|truncatechars:120 }}</td></tr>
+    {% empty %}<tr><td colspan="4" class="muted">None pending.</td></tr>{% endfor %}
+  </tbody></table></div></section>
+{% endblock %}
